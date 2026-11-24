@@ -1,0 +1,10 @@
+{
+  "duration": 18.0,
+  "width": 640,
+  "height": 360,
+  "fps": 24,
+  "encoder": "libx264",
+  "integrated_lufs": -14.01,
+  "true_peak_dbtp": -12.05,
+  "audio_target_pass": true
+}

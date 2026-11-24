@@ -1,0 +1,233 @@
+from __future__ import annotations
+import argparse, hashlib, json, math, os, shutil, subprocess, sys, tempfile
+from pathlib import Path
+from fractions import Fraction
+
+VERSION = '0.1.0'
+DEFAULTS = dict(duration=1800, outro=15, width=1920, height=1080, fps=30,
+                transition=11, phase_cuts=[595,1190], candle_width=0.32,
+                candle_x=0.5, candle_y=0.8, zoom=1.11, peak=0.5,
+                blend='screen', glow=0.14, encoder='auto', nature_volume=0.28,
+                fire_volume=0.18, heartbeat_volume=0.18, protocol='01',
+                rune='', botanicals='', wb_article='')
+VIDEO_EXT={'.mp4','.mov','.mkv','.webm','.avi','.m4v'}
+AUDIO_EXT={'.wav','.mp3','.flac','.m4a','.aac','.ogg','.opus','.mp4'}
+
+
+def run(args, capture=False):
+    result=subprocess.run([str(a) for a in args], check=True, text=True, encoding='utf-8', errors='replace', stdout=subprocess.PIPE if capture else None, stderr=subprocess.PIPE if capture else None)
+    return result
+
+
+def ff(args, capture=False):
+    return run(['ffmpeg','-hide_banner','-nostdin','-y','-filter_complex_threads','2',*args],capture)
+
+
+def probe(path):
+    return json.loads(run(['ffprobe','-v','error','-show_format','-show_streams','-of','json',path],True).stdout)
+
+
+def duration(p):
+    d=float(p['format'].get('duration',0))
+    if not math.isfinite(d) or d<=0: raise ValueError('Invalid input duration')
+    return d
+
+
+def write_json(path,obj):
+    path.write_text(json.dumps(obj,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
+
+
+def find(folder,stem,exts,required=True):
+    matches=sorted(p for p in folder.iterdir() if p.is_file() and p.stem.lower()==stem and p.suffix.lower() in exts)
+    if len(matches)>1: raise ValueError(f'Multiple inputs named {stem}: {matches}')
+    if not matches and required: raise ValueError(f'Missing input: {stem} in {folder}')
+    return matches[0] if matches else None
+
+
+def load(project):
+    project=project.resolve(); src=project/'input'; cfg=DEFAULTS|json.loads((project/'project.json').read_text(encoding='utf-8-sig'))
+    w,h,f=cfg['width'],cfg['height'],cfg['fps']; main=cfg['duration']-cfg['outro']; a,b=cfg['phase_cuts']; t=cfg['transition']
+    if not all(isinstance(i,int) and i>0 for i in (w,h,f)) or w%2 or h%2 or w*9!=h*16: raise ValueError('Expected even 16:9 dimensions and integer FPS')
+    if not (0<t<a and a+t<b and b+t<main and cfg['outro']>0): raise ValueError('Invalid phase cuts or durations')
+    if not (0<cfg['candle_width']<=1 and 0<=cfg['candle_x']<=1 and 0<=cfg['candle_y']<=1 and 0<cfg['peak']<1 and 1<=cfg['zoom']<=1.12 and cfg['blend'] in ('screen','lighten')): raise ValueError('Invalid composition settings')
+    files={k:find(src,k,VIDEO_EXT) for k in ['candle','bg_1','bg_2','bg_3']}
+    files|={k:find(src,k,AUDIO_EXT,k.startswith('music')) for k in ['music_1','music_2','music_3','nature_1','nature_2','nature_3','fire','heartbeat']}
+    files['logo_herb']=find(src,'logo_herb',{'.png'})
+    for group in [('nature_1','nature_2','nature_3')]:
+        if any(files[k] for k in group) and not all(files[k] for k in group): raise ValueError('Provide all 3 nature tracks or none')
+    return project,cfg,files
+
+
+def fingerprint(cfg,files):
+    obj={'config':cfg,'version':VERSION,'files':{k:[str(p.name),p.stat().st_size,p.stat().st_mtime_ns] for k,p in files.items() if p}}
+    return hashlib.sha256(json.dumps(obj,sort_keys=True).encode()).hexdigest()
+
+
+def analyze(project,cfg,files):
+    result={}
+    for k,p in files.items():
+        if p is None: continue
+        info=probe(p); kind='video' if k.startswith('bg_') or k in ('candle','logo_herb') else 'audio'
+        stream=next((s for s in info['streams'] if s['codec_type']==kind),None)
+        if stream is None: raise ValueError(f'{p.name}: no {kind} stream')
+        result[k]={'file':p.name,'duration':None if k=='logo_herb' else duration(info),'stream':stream}
+        if kind=='audio':
+            stats=ff(['-i',p,'-vn','-af','ebur128=peak=true','-f','null','-'],True).stderr
+            result[k]['loudness_summary']=stats.rsplit('Summary:',1)[-1].strip()
+    out=project/'output';out.mkdir(exist_ok=True);write_json(out/'analysis.json',result)
+    return result
+
+
+def encoder(name):
+    if name not in ('auto','h264_nvenc','libx264'): raise ValueError('Unknown encoder')
+    if name=='libx264': return name
+    try:
+        ff(['-f','lavfi','-i','color=s=256x144:r=30','-frames:v','2','-c:v','h264_nvenc','-f','null','-'],True)
+        return 'h264_nvenc'
+    except subprocess.CalledProcessError:
+        if name!='auto': raise
+        return 'libx264'
+
+
+def enc_args(name):
+    return ['-c:v',name,'-preset','p5','-rc','vbr','-cq','19','-b:v','0'] if name=='h264_nvenc' else ['-c:v','libx264','-preset','veryfast','-crf','19','-threads','4']
+
+
+def norm(w,h,f):
+    return f'fps={f},scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,format=yuv420p,settb=AVTB'
+
+
+def geom(cfg,info):
+    w,h=cfg['width'],cfg['height']; s=info['candle']['stream']; sw,sh=s['width'],s['height']; cw=min(int(w*cfg['candle_width'])//2*2,int(h*sw/sh)//2*2); ch=round(cw*sh/sw/2)*2
+    if cw<2 or ch<2: raise ValueError('Invalid candle size')
+    x=max(0,min(w-cw,round(w*cfg['candle_x']-cw/2))); y=max(0,min(h-ch,round(h*cfg['candle_y']-ch)))
+    return cw,ch,x,y
+
+
+def glow_image(path,cfg,info):
+    w,h=cfg['width'],cfg['height']; cw,ch,x,y=geom(cfg,info); px=(x+cw/2)/w; py=(y+ch)/h; amp=cfg['glow']; data=bytearray()
+    for j in range(90):
+        for i in range(160):
+            v=amp*math.exp(-0.5*((i/160-px)**2/.095**2+(j/90-py)**2/.027**2)); data.extend(int(max(0,min(255,v*k))) for k in (255,139,48))
+    path.write_bytes(b'P6\n160 90\n255\n'+data)
+
+
+def compose(cfg,info,bg,candle,glow,zoom_expr,retime=1):
+    w,h,f=cfg['width'],cfg['height'],cfg['fps']; cw,ch,x,y=geom(cfg,info)
+    # Screen works in RGB: black is neutral. Dark candle bodies need a future matte workflow.
+    return (f'[{bg}]format=gbrp[bgrgb];[{glow}]scale={w}:{h},format=gbrp[gl];'
+            f'[bgrgb][gl]blend=all_mode=screen:shortest=1[lit];'
+            f'[{candle}]setpts=(PTS-STARTPTS)*{retime:.12f},fps={f},scale={cw}:{ch},setsar=1,format=gbrp,pad={w}:{h}:{x}:{y}:black[fg];'
+            f'[lit][fg]blend=all_mode={cfg["blend"]}:shortest=1,format=yuv420p,'
+            f"zoompan=z='{zoom_expr}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=1:s={w}x{h}:fps={f},setsar=1,format=yuv420p")
+
+
+def zoom_at(cfg,p):
+    return 1+(cfg['zoom']-1)*(0.5-0.5*math.cos(math.pi*min(p/cfg['peak'],(1-p)/(1-cfg['peak']))))
+
+
+def pingpong(src,dest,cfg):
+    # Limit reverse buffering to a 12-second source window, keeping RAM bounded.
+    f=cfg['fps'];w,h=cfg['width'],cfg['height'];d=min(duration(probe(src)),12, 768_000_000/(w*h*1.5*f)); n=max(3,math.floor(d*f));
+    graph=f'[0:v]{norm(w,h,f)},trim=end_frame={n},setpts=PTS-STARTPTS,split[a][b];[b]reverse,trim=start_frame=1:end_frame={max(2,n-1)},setpts=PTS-STARTPTS[r];[a][r]concat=n=2:v=1:a=0[v]'
+    ff(['-i',src,'-filter_complex',graph,'-map','[v]','-an','-c:v','libx264','-threads','4','-preset','ultrafast','-crf','17',dest])
+
+
+def preview(project,cfg,files,info):
+    out=project/'output'; (out/'approved.json').unlink(missing_ok=True); (out/'preview.json').unlink(missing_ok=True); main=cfg['duration']-cfg['outro']; a,b=cfg['phase_cuts']; t=cfg['transition']; f=cfg['fps']; w,h=cfg['width'],cfg['height'];
+    times=[min(a/2,main*.05),(a+t+b)/2,(b+t+main)/2]
+    with tempfile.TemporaryDirectory(dir=project) as temp:
+        temp=Path(temp); glow=temp/'glow.ppm';glow_image(glow,cfg,info)
+        for i,(name,when) in enumerate(zip(('start','peak','end'),times),1):
+            loop=temp/f'bg{i}.mp4';pingpong(files[f'bg_{i}'],loop,cfg); local=when-[0,a,b][i-1]; offset=local%duration(probe(loop)); ctime=min(info['candle']['duration']-1/f,when/main*info['candle']['duration']); ctime=max(0,ctime)
+            graph=f'[0:v]{norm(w,h,f)},setpts=PTS-STARTPTS[bg];'+compose(cfg,info,'bg','1:v','2:v',str(zoom_at(cfg,when/main)))+'[v]'
+            ff(['-stream_loop','-1','-ss',offset,'-i',loop,'-ss',ctime,'-i',files['candle'],'-loop','1','-framerate',f,'-i',glow,'-filter_complex',graph,'-map','[v]','-frames:v','1','-q:v','2',out/f'preview_{name}.jpg'])
+    write_json(out/'preview.json',{'fingerprint':fingerprint(cfg,files),'times':times})
+    (out/'approved.json').unlink(missing_ok=True)
+
+
+def approve(project,cfg,files):
+    out=project/'output'; stamp=json.loads((out/'preview.json').read_text())
+    if stamp['fingerprint']!=fingerprint(cfg,files) or not all((out/f'preview_{n}.jpg').is_file() for n in ('start','peak','end')): raise ValueError('Preview missing or stale; generate again')
+    write_json(out/'approved.json',stamp)
+
+
+def mix_audio(cfg,files,temp):
+    main=cfg['duration']-cfg['outro']; total=cfg['duration']; a,b=cfg['phase_cuts'];t=cfg['transition']; lengths=[a+t,b-a+t,main-b]; inputs=[]; graph=[]; labels=[]
+    def layer(k,length,vol):
+        i=len(inputs)//4; inputs.extend(['-stream_loop','-1','-i',files[k]]); label=f'a{i}'; graph.append(f'[{i}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=duration={length},asetpts=PTS-STARTPTS,volume={vol}[{label}]');return label
+    def phases(prefix,vol):
+        l=[layer(f'{prefix}_{i+1}',length,vol) for i,length in enumerate(lengths)]; p=prefix+'x'; q=prefix+'y';graph.extend([f'[{l[0]}][{l[1]}]acrossfade=d={t}:c1=tri:c2=tri[{p}]',f'[{p}][{l[2]}]acrossfade=d={t}:c1=tri:c2=tri[{q}]']);return q
+    labels.append(phases('music',1))
+    if files['nature_1']: labels.append(phases('nature',cfg['nature_volume']))
+    for k in ('fire','heartbeat'):
+        if files[k]: labels.append(layer(k,main,cfg[k+'_volume']))
+    fade=min(6,main/5); graph.append(''.join(f'[{l}]' for l in labels)+f'amix=inputs={len(labels)}:normalize=0:duration=longest,afade=t=out:st={main-fade}:d={fade},apad,atrim=duration={total}[mix]')
+    raw=temp/'mix.wav'; ff([*inputs,'-filter_complex',';'.join(graph),'-map','[mix]','-c:a','pcm_f32le',raw]);
+    ln='loudnorm=I=-14:TP=-1.5:LRA=11'; stats=ff(['-i',raw,'-af',ln+':print_format=json','-f','null','-'],True).stderr; measured=json.loads(stats[stats.rfind('{'):stats.rfind('}')+1]);
+    if not all(math.isfinite(float(measured[k])) for k in ('input_i','input_tp','input_lra','input_thresh','target_offset')): raise ValueError('Audio is silent or loudness measurement failed')
+    norm2=ln+':linear=true:'+':'.join(f'{k}={measured[v]}' for k,v in [('measured_I','input_i'),('measured_TP','input_tp'),('measured_LRA','input_lra'),('measured_thresh','input_thresh'),('offset','target_offset')]); mastered=temp/'master.wav'; ff(['-i',raw,'-af',norm2,'-ar','48000','-c:a','pcm_s24le',mastered]); return mastered
+
+
+def render(project,cfg,files,info):
+    out=project/'output'; stamp=out/'approved.json'
+    if not stamp.exists() or json.loads(stamp.read_text())['fingerprint']!=fingerprint(cfg,files): raise ValueError('Approved current preview required')
+    if (out/'final.mp4').exists(): raise ValueError('final.mp4 already exists; archive it before rendering again')
+    free=shutil.disk_usage(project).free; estimate=cfg['duration']*(cfg['width']*cfg['height']*cfg['fps']*0.12/8+48000*16)*3
+    if free<max(100_000_000,estimate): raise ValueError(f'Insufficient free disk space (conservative estimate: {estimate/1e9:.1f} GB)')
+    w,h,f=cfg['width'],cfg['height'],cfg['fps'];main=cfg['duration']-cfg['outro'];a,b=cfg['phase_cuts'];t=cfg['transition'];lengths=[a+t,b-a+t,main-b];enc=encoder(cfg['encoder']);print('Encoder:',enc,flush=True)
+    with tempfile.TemporaryDirectory(dir=project) as tmp:
+        temp=Path(tmp); glow=temp/'glow.ppm'; glow_image(glow,cfg,info); loops=[]
+        for i in range(1,4):
+            p=temp/f'loop{i}.mp4';pingpong(files[f'bg_{i}'],p,cfg); loops.extend(['-stream_loop','-1','-i',p])
+        audio=mix_audio(cfg,files,temp)
+        graph=';'.join(f'[{i}:v]{norm(w,h,f)},trim=duration={length},setpts=PTS-STARTPTS,fps={f},settb=AVTB[b{i}]' for i,length in enumerate(lengths))+';'
+        graph+=f'[b0][b1]xfade=transition=fade:duration={t}:offset={a},fps={f},settb=AVTB[x];[x][b2]xfade=transition=fade:duration={t}:offset={b}[bg];'
+        peak=cfg['peak']*main*f; end=main*f-1; z=cfg['zoom']-1; zoom=f'1+{z}*(0.5-0.5*cos(PI*max(0,min(on/{peak},({end}-on)/({end}-{peak})))))';
+        graph+=compose(cfg,info,'bg','3:v','4:v',zoom,main/info['candle']['duration'])+f',tpad=stop_mode=clone:stop_duration=1,trim=duration={main},split[main][tail];[tail]trim=start_frame={round(main*f)-1},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration={cfg["outro"]},trim=duration={cfg["outro"]},fade=t=out:st=0:d={min(3,cfg["outro"]/3)}[black];'
+        outro=cfg['outro'];fade=min(3,outro/3); graph+=f'[5:v]scale={int(w*.35)//2*2}:{int(h*.55)//2*2}:force_original_aspect_ratio=decrease,format=rgba,fade=t=in:st={fade}:d={fade}:alpha=1,fade=t=out:st={outro-fade}:d={fade}:alpha=1[logo];[black][logo]overlay=(W-w)/2:(H-h)/2,format=yuv420p,trim=duration={outro}[outro];[main][outro]concat=n=2:v=1:a=0,fps={f}[v]'
+        video=temp/'final.mp4'; ff([*loops,'-i',files['candle'],'-loop','1','-framerate',f,'-i',glow,'-loop','1','-framerate',f,'-i',files['logo_herb'],'-i',audio,'-filter_complex',graph,'-map','[v]','-map','6:a',*enc_args(enc),'-pix_fmt','yuv420p','-c:a','aac','-b:a','320k','-ar','48000','-t',cfg['duration'],'-movflags','+faststart',video]);
+        p=probe(video);v=next(s for s in p['streams'] if s['codec_type']=='video'); actual=duration(p)
+        if abs(actual-cfg['duration'])>1/f+.02 or (v['width'],v['height'])!=(w,h) or Fraction(v['avg_frame_rate'])!=f or int(v.get('nb_frames',0))!=round(cfg['duration']*f): raise ValueError(f'Output verification failed: duration {actual}, {v["avg_frame_rate"]}')
+        loud=ff(['-i',video,'-vn','-af','loudnorm=I=-14:TP=-1:LRA=11:print_format=json','-f','null','-'],True).stderr; loud=json.loads(loud[loud.rfind('{'):loud.rfind('}')+1]);
+        report={'duration':actual,'width':w,'height':h,'fps':f,'encoder':enc,'integrated_lufs':float(loud['input_i']),'true_peak_dbtp':float(loud['input_tp']),'audio_target_pass':abs(float(loud['input_i'])+14)<=1 and float(loud['input_tp'])<=-1}
+        write_json(out/'render_report.json',report)
+        if not report['audio_target_pass']: raise ValueError('Final audio QC failed; see render_report.json')
+        shutil.copy2(audio,out/'master.wav');os.replace(video,out/'final.mp4')
+    def tc(s): return f'{int(s)//60:02d}:{int(s)%60:02d}'
+    (out/'description.txt').write_text(f'Лаборатория Magic Svet® | Нейроакустический протокол {cfg["protocol"]}\n\n00:00 — Спокойное начало\n{tc(a)} — Переход к центральной фазе\n{tc(b)} — Светлое разрешение\n{tc(main)} — Финал\n\nРуна: {cfg["rune"] or "уточнить"}\nБотанический состав: {cfg["botanicals"] or "уточнить"}\nАртикул Wildberries: {cfg["wb_article"] or "уточнить"}\n\nХудожественная звуковая композиция. Не является медицинской процедурой.\n',encoding='utf-8')
+
+
+def init(project, demo=False):
+    project=project.resolve();project.mkdir(parents=True,exist_ok=False);(project/'input').mkdir();cfg=DEFAULTS.copy()
+    if demo: cfg.update(duration=18,outro=3,width=640,height=360,fps=24,phase_cuts=[5,10],transition=1,encoder='libx264')
+    write_json(project/'project.json',cfg)
+    if demo:
+        src=project/'input'
+        for i,color in enumerate(('0x172138','0x4d3a30','0x8a7950'),1):
+            ff(['-f','lavfi','-i',f'color=c={color}:s=640x360:r=24:d=2','-vf','drawbox=x=0:y=280:w=640:h=80:color=0x34302b:t=fill','-c:v','libx264','-threads','2',src/f'bg_{i}.mp4'])
+            ff(['-f','lavfi','-i',f'sine=frequency={110*i}:sample_rate=48000:duration=6','-af','volume=0.6',src/f'music_{i}.wav'])
+        ff(['-f','lavfi','-i','color=c=black:s=240x320:r=24:d=4','-vf','drawbox=x=90:y=190:w=60:h=100:color=0xc6a36b:t=fill,drawbox=x=116:y=135:w=8:h=55:color=orange:t=fill,drawbox=x=119:y=150:w=3:h=30:color=white:t=fill','-c:v','libx264','-threads','2',src/'candle.mp4'])
+        ff(['-f','lavfi','-i','color=c=black:s=320x180','-vf','drawbox=x=130:y=60:w=60:h=60:color=gold:t=5','-frames:v','1','-threads','1',src/'logo_herb.png'])
+
+
+def main():
+    parser=argparse.ArgumentParser(description='Magic Svet Lab Engine '+VERSION);parser.add_argument('command',choices=['doctor','init','demo','analyze','preview','approve','render']);parser.add_argument('project',nargs='?',type=Path);args=parser.parse_args()
+    if args.command=='doctor':
+        print('Python:',sys.version.split()[0]);print('FFmpeg:',shutil.which('ffmpeg'));print('FFprobe:',shutil.which('ffprobe'));
+        if not shutil.which('ffmpeg') or not shutil.which('ffprobe'): raise ValueError('FFmpeg and FFprobe must be on PATH')
+        print('Encoder:',encoder('auto'));return
+    if args.project is None: parser.error('project path required')
+    if args.command in ('init','demo'): init(args.project,args.command=='demo');return
+    project,cfg,files=load(args.project)
+    if args.command=='approve': approve(project,cfg,files);return
+    info=analyze(project,cfg,files)
+    if args.command=='preview': preview(project,cfg,files,info)
+    if args.command=='render': render(project,cfg,files,info)
+
+if __name__=='__main__':
+    try: main()
+    except (ValueError,OSError,KeyError,subprocess.CalledProcessError) as e:
+        print(f'ERROR: {e}',file=sys.stderr)
+        if isinstance(e,subprocess.CalledProcessError) and e.stderr: print(e.stderr[-3000:],file=sys.stderr)
+        sys.exit(1)
