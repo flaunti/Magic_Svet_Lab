@@ -9,3 +9,12 @@ projects/
 .claude/settings.json.local
 *.dpapi
 *.secret
+build/
+dist/
+release_public_key.pem
+release_private_key*
+*.pem
+*.sig
+*.part
+*.exe
+desktop-test-data/
