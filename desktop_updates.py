@@ -7,6 +7,7 @@ import json
 import os
 import re
 import tempfile
+import urllib.error
 import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -19,6 +20,7 @@ import desktop_core as core
 
 REPO = "flaunti/Magic_Svet_Lab"
 LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
+REPOSITORY = f"https://api.github.com/repos/{REPO}"
 MANIFEST = "MagicSvetLab-update.json"
 SIGNATURE = "MagicSvetLab-update.sig"
 MAX_INSTALLER = 2_000_000_000
@@ -98,7 +100,20 @@ def verify_manifest(raw, signature, tag, key=None):
 
 
 def check(current=core.VERSION):
-    release = json.loads(read_url(LATEST, 1_000_000))
+    try:
+        release = json.loads(read_url(LATEST, 1_000_000))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            try:
+                repository = json.loads(read_url(REPOSITORY, 200_000))
+                if repository.get("full_name") == REPO and repository.get("private") is False:
+                    return None
+            except (urllib.error.URLError, ValueError, OSError):
+                pass
+            raise RuntimeError("Не удалось получить сведения об обновлениях. Репозиторий недоступен.") from None
+        raise RuntimeError("GitHub временно не отвечает. Попробуйте проверить обновления позже.") from None
+    except (urllib.error.URLError, TimeoutError):
+        raise RuntimeError("Нет связи с GitHub. Работать в приложении можно как обычно.") from None
     tag = release["tag_name"]
     if release.get("draft") or release.get("prerelease") or version(tag) <= version(current):
         return None

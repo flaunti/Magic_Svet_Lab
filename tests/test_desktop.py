@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 import desktop_core as core
 import desktop_updates as updates
+import desktop_models as models
 import gateway
 import lab
 
@@ -60,10 +62,34 @@ class ProjectTests(unittest.TestCase):
     def test_tool_proposal_is_read_only_and_restricted(self):
         before = (self.project / "project.json").read_bytes()
         self.assertEqual(core.proposed_config(self.project, {"candle_x": 0.4})["candle_x"], 0.4)
-        for changes in ({"duration": 18}, {"candle_x": 4}, {"heartbeat_auto": "yes"}, {"candle_y": True}):
+        for changes in ({"duration": 18}, {"candle_x": 4}, {"heartbeat_auto": "yes"}, {"candle_y": True},
+                        {"rune": "test"}, {"botanicals": "test"}, {"wb_article": "test"}, {"protocol": "test"}):
             with self.assertRaises(ValueError):
                 core.proposed_config(self.project, changes)
         self.assertEqual((self.project / "project.json").read_bytes(), before)
+
+    def test_project_workflow_uses_existing_files_without_changing_them(self):
+        self.assertEqual(core.project_stage(None), "welcome")
+        self.assertEqual(core.project_stage(self.project), "sources")
+        for name in ("candle.mp4", "bg_1.mp4", "bg_2.mp4", "bg_3.mp4", "music_1.wav",
+                     "music_2.wav", "music_3.wav", "logo_herb.png"):
+            (self.project / "input" / name).write_bytes(b"test")
+        self.assertEqual(core.project_stage(self.project), "analyze")
+        output = self.project / "output"
+        output.mkdir()
+        core.atomic_json(output / "analysis.json", {})
+        self.assertEqual(core.project_stage(self.project), "preview")
+        _, cfg, files = lab.load(self.project)
+        for frame in ("start", "peak", "end"):
+            (output / f"preview_{frame}.jpg").write_bytes(b"test")
+        core.atomic_json(output / "preview.json", {"fingerprint": lab.fingerprint(cfg, files)})
+        self.assertEqual(core.project_stage(self.project), "render")
+        core.save_config(self.project, cfg | {"candle_x": 0.4})
+        self.assertEqual(core.project_stage(self.project), "preview")
+        (output / "final.mp4").write_bytes(b"test")
+        self.assertEqual(core.project_stage(self.project), "result")
+        core.atomic_json(output / "render_report.json", {"audio_target_pass": True})
+        self.assertEqual(core.project_stage(self.project), "done")
 
     def test_sessions_separate_and_no_metadata_paths(self):
         with patch.object(core, "data_dir", return_value=self.root / "appdata"):
@@ -148,6 +174,19 @@ class UpdateTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 updates.safe_https(url)
 
+    def test_no_release_404_is_not_a_network_error(self):
+        missing = urllib.error.HTTPError(updates.LATEST, 404, "Not Found", {}, None)
+        public = json.dumps({"full_name": updates.REPO, "private": False}).encode()
+        with patch.object(updates, "read_url", side_effect=[missing, public]) as read:
+            self.assertIsNone(updates.check())
+            self.assertEqual(read.call_count, 2)
+        with patch.object(updates, "read_url", side_effect=[missing, missing]):
+            with self.assertRaisesRegex(RuntimeError, "Репозиторий недоступен"):
+                updates.check()
+        with patch.object(updates, "read_url", side_effect=urllib.error.URLError("offline")):
+            with self.assertRaisesRegex(RuntimeError, "Нет связи"):
+                updates.check()
+
     def test_missing_trust_anchor_fails_closed(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(core, "runtime_path", return_value=Path(temp)):
             with self.assertRaises(ValueError):
@@ -172,6 +211,17 @@ class UpdateTests(unittest.TestCase):
             path.write_bytes(b"tampered")
             with self.assertRaises(ValueError):
                 updates.verified_installer(info, path)
+
+
+class ModelCatalogTests(unittest.TestCase):
+    def test_catalog_filters_to_claude_messages_models(self):
+        data = {"data": [{"id": "openai/gpt-test"}, {"id": "anthropic/claude-sonnet-4-6"},
+                         {"id": "anthropic/claude-sonnet-4-6"}, {"id": "claude-haiku-4-5"},
+                         {"id": "https://untrusted.example"}, {"id": 3}, None]}
+        self.assertCountEqual(models.catalog_ids(data), ["anthropic/claude-sonnet-4-6", "claude-haiku-4-5"])
+        self.assertIn("Claude Sonnet 4.6", models.label("anthropic/claude-sonnet-4-6"))
+        with self.assertRaises(ValueError):
+            models.catalog_ids({"unexpected": []})
 
 
 if __name__ == "__main__":

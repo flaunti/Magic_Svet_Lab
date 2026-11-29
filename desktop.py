@@ -33,17 +33,19 @@ if len(sys.argv) == 4 and sys.argv[1] == "--worker":
         sys.exit(1)
     sys.exit(0)
 
-from PySide6.QtCore import QLockFile, QProcess, QProcessEnvironment, Qt, QTimer, QUrl
-from PySide6.QtGui import QFontDatabase, QPixmap, QTextDocument
+from PySide6.QtCore import QLibraryInfo, QLockFile, QPointF, QProcess, QProcessEnvironment, Qt, QTimer, QTranslator, QUrl
+from PySide6.QtGui import QColor, QFontDatabase, QPainter, QPen, QPixmap, QTextDocument
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame,
+    QApplication, QAbstractItemView, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame,
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget,
     QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
-    QScrollArea, QSpinBox, QSplitter, QTabWidget, QTableWidget, QTableWidgetItem, QTextBrowser,
+    QScrollArea, QSpinBox, QSplitter, QStyle, QStyleOptionButton, QTabWidget, QTableWidget, QTableWidgetItem, QTextBrowser,
     QVBoxLayout, QWidget,
 )
 
 from desktop_chat import ChatClient
+import desktop_models as models
 
 STYLE = """
 QWidget { background:#191b1e; color:#e9e5df; font-family:'Segoe UI'; font-size:13px; }
@@ -52,6 +54,9 @@ QFrame#panel, QTabWidget::pane { background:#202327; border:1px solid #30343a; b
 QLabel#brand { color:#d4b980; font-size:21px; font-weight:600; }
 QLabel#subtitle { color:#9e9c96; font-size:12px; }
 QLabel#section { color:#d4b980; font-weight:600; font-size:14px; }
+QLabel#workflowTitle { color:#e3c58a; font-size:15px; font-weight:600; }
+QFrame#workflow { background:#202327; border:1px solid #554b36; border-radius:9px; }
+QFrame#workflow QLabel { background:transparent; }
 QPushButton { background:#2b2e33; border:1px solid #42454a; padding:8px 12px; border-radius:6px; }
 QPushButton:hover { background:#393b40; border-color:#b49a65; }
 QPushButton:disabled { color:#727476; border-color:#303338; }
@@ -68,8 +73,11 @@ QSplitter::handle { background:#15171a; }
 QScrollBar:vertical { background:#202327; width:10px; margin:0; }
 QScrollBar::handle:vertical { background:#55585c; min-height:24px; border-radius:4px; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
-QCheckBox::indicator { width:15px; height:15px; border:1px solid #77736b; border-radius:3px; background:#242629; }
+QCheckBox { spacing:9px; padding:3px 0; }
+QCheckBox::indicator { width:19px; height:19px; border:1px solid #827b6c; border-radius:4px; background:#242629; }
+QCheckBox::indicator:hover { border-color:#d2b477; }
 QCheckBox::indicator:checked { background:#d2b477; border-color:#d2b477; }
+QCheckBox::indicator:disabled { background:#34363a; border-color:#55585c; }
 """
 
 
@@ -92,12 +100,36 @@ class SafeBrowser(QTextBrowser):
         return None
 
 
+class CheckBox(QCheckBox):
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.isChecked():
+            return
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        rect = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, option, self)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(QColor("#252321" if self.isEnabled() else "#a39b8d"), 2.3,
+                   Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        left, top, width, height = rect.x(), rect.y(), rect.width(), rect.height()
+        start = QPointF(left + width * .23, top + height * .51)
+        middle = QPointF(left + width * .43, top + height * .70)
+        end = QPointF(left + width * .78, top + height * .30)
+        painter.drawLine(start, middle)
+        painter.drawLine(middle, end)
+        painter.end()
+
+
 class SettingsDialog(QDialog):
     def __init__(self, settings, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Настройки")
-        self.resize(640, 350)
+        self.resize(690, 415)
         self.value = dict(settings)
+        self.catalog = QNetworkAccessManager(self)
+        self.catalog_reply = None
         form = QFormLayout(self)
         self.inputs = {}
         for field, label in (("projects", "Папка проектов"), ("results", "Папка копий результатов")):
@@ -107,23 +139,101 @@ class SettingsDialog(QDialog):
             row.addWidget(button("Выбрать…", lambda _, e=edit: self.choose(e)))
             form.addRow(label, row)
             self.inputs[field] = edit
-        for field, label in (("endpoint", "Адрес Messages API"), ("model", "Модель")):
-            edit = QLineEdit(settings[field])
-            form.addRow(label, edit)
-            self.inputs[field] = edit
+        self.inputs["endpoint"] = QLineEdit(settings["endpoint"])
+        self.inputs["endpoint"].setToolTip("Для ProxyAPI оставьте этот адрес без изменений.")
+        form.addRow("Адрес API", self.inputs["endpoint"])
+        self.model = QComboBox()
+        self.set_models(models.PRESETS, settings["model"])
+        form.addRow("Модель для чата", self.model)
+        actions = QHBoxLayout()
+        self.model_refresh = button("Обновить список моделей", self.fetch_models)
+        actions.addWidget(self.model_refresh)
+        actions.addWidget(button("Другая модель…", self.custom_model))
+        form.addRow(actions)
+        self.model_status = QLabel("Предустановленные варианты. Обновите список после ввода или сохранения ключа.")
+        self.model_status.setWordWrap(True)
+        self.model_status.setObjectName("subtitle")
+        form.addRow(self.model_status)
         self.key = QLineEdit()
         self.key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.key.setPlaceholderText("Пусто — не менять сохранённый ключ")
+        self.key.setPlaceholderText("Оставьте пустым, если ключ уже сохранён")
         form.addRow("API-ключ", self.key)
-        self.auto = QCheckBox("Проверять обновления при запуске")
+        self.auto = CheckBox("Проверять обновления при запуске")
         self.auto.setChecked(settings["check_updates"])
         form.addRow(self.auto)
-        note = QLabel("Ключ шифруется DPAPI для текущего пользователя и привязан к адресу API. "
-                      "Текст чата отправляется выбранному провайдеру; оригиналы медиа — никогда.")
+        note = QLabel("Для локального монтажа ключ не нужен. Для чата используется ключ выбранного сервиса. "
+                      "Он хранится защищённо на этом компьютере. Медиа не отправляются.")
         note.setWordWrap(True)
         form.addRow(note)
         form.addRow(button("Удалить ключ этого API", self.forget),
                     button("Сохранить", self.save, True))
+
+    def set_models(self, names, selected):
+        self.model.clear()
+        values = list(dict.fromkeys([*names, selected])) if selected else list(dict.fromkeys(names))
+        for name in values:
+            self.model.addItem(models.label(name), name)
+            self.model.setItemData(self.model.count() - 1, name, Qt.ItemDataRole.ToolTipRole)
+        if selected:
+            self.model.setCurrentIndex(self.model.findData(selected))
+
+    def custom_model(self):
+        name, okay = QInputDialog.getText(self, "Другая модель", "Идентификатор от вашего провайдера:")
+        if okay and name.strip():
+            name = name.strip()
+            if self.model.findData(name) < 0:
+                self.model.addItem(models.label(name), name)
+            self.model.setCurrentIndex(self.model.findData(name))
+
+    def fetch_models(self):
+        if self.catalog_reply:
+            return
+        try:
+            base = core.endpoint(self.inputs["endpoint"].text())
+            key = core.gateway.validate_key(self.key.text().strip()) if self.key.text().strip() else core.load_key(base)
+            request = QNetworkRequest(QUrl(base + "/v1/models"))
+            request.setAttribute(QNetworkRequest.Attribute.RedirectPolicyAttribute,
+                                 QNetworkRequest.RedirectPolicy.ManualRedirectPolicy)
+            request.setTransferTimeout(20_000)
+            request.setRawHeader(b"Authorization", ("Bearer " + key).encode())
+            request.setRawHeader(b"anthropic-version", b"2023-06-01")
+            reply = self.catalog.get(request)
+            self.catalog_reply = reply
+            self.model_refresh.setEnabled(False)
+            self.model_status.setText("Получаем список моделей у выбранного провайдера…")
+            reply.finished.connect(lambda: self.catalog_finished(reply, base))
+        except Exception as exc:
+            self.model_status.setText(str(exc))
+
+    def catalog_finished(self, reply, base):
+        if reply is not self.catalog_reply:
+            return
+        self.catalog_reply = None
+        self.model_refresh.setEnabled(True)
+        code = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
+        error = reply.error()
+        data = bytes(reply.readAll())
+        reply.deleteLater()
+        try:
+            if core.endpoint(self.inputs["endpoint"].text()) != base:
+                self.model_status.setText("Адрес API изменён. Обновите список ещё раз.")
+                return
+            if code == 401 or code == 403:
+                raise ValueError("Ключ не принят. Проверьте его в настройках.")
+            if code != 200 or error != QNetworkReply.NetworkError.NoError:
+                raise ValueError("Не удалось получить список. Можно выбрать предустановленный вариант.")
+            if len(data) > 4_000_000:
+                raise ValueError("Ответ со списком моделей слишком большой.")
+            available = models.catalog_ids(json.loads(data))
+            if not available:
+                raise ValueError("Провайдер не вернул модели Claude. Проверьте совместимость API.")
+            selected = self.model.currentData()
+            self.set_models(available, selected)
+            self.model_status.setText(f"Получено моделей: {len(available)}." +
+                                      (" Сохранённая модель отсутствует в списке — выберите доступную."
+                                       if selected not in available else ""))
+        except (ValueError, TypeError) as exc:
+            self.model_status.setText(str(exc))
 
     def choose(self, edit):
         path = QFileDialog.getExistingDirectory(self, "Выберите папку", edit.text())
@@ -142,6 +252,7 @@ class SettingsDialog(QDialog):
     def save(self):
         try:
             self.value.update({key: edit.text().strip() for key, edit in self.inputs.items()})
+            self.value["model"] = self.model.currentData()
             self.value["check_updates"] = self.auto.isChecked()
             if not self.value["projects"]:
                 raise ValueError("Выберите папку проектов.")
@@ -172,22 +283,21 @@ class ConfigForm(QWidget):
             ("nature_volume", "Природа, %"), ("fire_volume", "Огонь, %"),
             ("heartbeat_volume", "Пульс, %"), ("blend", "Наложение"),
             ("encoder", "Кодировщик"), ("heartbeat_auto", "Синтезировать пульс"),
-            ("protocol", "Номер протокола"), ("rune", "Руна"),
-            ("botanicals", "Ботанический состав"), ("wb_article", "Артикул WB"),
         ):
             if key in ("blend", "encoder"):
                 widget = QComboBox()
-                widget.addItems(["screen", "lighten"] if key == "blend" else ["auto", "libx264", "h264_nvenc"])
+                choices = (("Экран", "screen"), ("Осветление", "lighten")) if key == "blend" else (
+                    ("Автоматически", "auto"), ("Процессор (CPU)", "libx264"), ("Видеокарта NVIDIA", "h264_nvenc"))
+                for title, value in choices:
+                    widget.addItem(title, value)
             elif key == "heartbeat_auto":
-                widget = QCheckBox()
-            elif key in ("protocol", "rune", "botanicals", "wb_article"):
-                widget = QLineEdit()
+                widget = CheckBox()
             elif key in ("width", "height", "fps"):
                 widget = QSpinBox()
                 widget.setRange(1, 8192 if key != "fps" else 120)
             else:
                 widget = QDoubleSpinBox()
-                widget.setDecimals(4)
+                widget.setDecimals(2)
                 widget.setRange(0, 86400 if key in ("duration", "outro", "cut1", "cut2", "transition") else 112 if key == "zoom" else 100)
                 widget.setSingleStep(1)
             self.fields[key] = widget
@@ -204,11 +314,9 @@ class ConfigForm(QWidget):
         for key, widget in self.fields.items():
             item = values[key]
             if isinstance(widget, QComboBox):
-                widget.setCurrentText(item)
+                widget.setCurrentIndex(widget.findData(item))
             elif isinstance(widget, QCheckBox):
                 widget.setChecked(item)
-            elif isinstance(widget, QLineEdit):
-                widget.setText(str(item))
             else:
                 widget.setValue(item * 100 if key in self.percent else item)
 
@@ -216,13 +324,17 @@ class ConfigForm(QWidget):
         result = self.base.copy()
         for key, widget in self.fields.items():
             if isinstance(widget, QComboBox):
-                item = widget.currentText()
+                item = widget.currentData()
             elif isinstance(widget, QCheckBox):
                 item = widget.isChecked()
-            elif isinstance(widget, QLineEdit):
-                item = widget.text()
             else:
                 item = widget.value() / 100 if key in self.percent else widget.value()
+                original = self.base["phase_cuts"][0 if key == "cut1" else 1] if key in ("cut1", "cut2") else self.base[key]
+                scale = 100 if key in self.percent else 1
+                if isinstance(widget, QDoubleSpinBox) and round(original * scale, widget.decimals()) == widget.value():
+                    item = original
+                elif item == original:
+                    item = original
             result[key] = item
         result["phase_cuts"] = [result.pop("cut1"), result.pop("cut2")]
         return result
@@ -266,7 +378,7 @@ class MainWindow(QMainWindow):
         brand = QLabel("Magic Svet®  /  LAB")
         brand.setObjectName("brand")
         top.addWidget(brand)
-        subtitle = QLabel("DESKTOP EDITION  ·  " + core.VERSION)
+        subtitle = QLabel("DESKTOP EDITION  ·  " + core.VERSION + "   /   СБОРКА " + core.BUILD)
         subtitle.setObjectName("subtitle")
         top.addWidget(subtitle)
         top.addStretch()
@@ -297,17 +409,35 @@ class MainWindow(QMainWindow):
         central = QVBoxLayout(center)
         self.chat_title = section("ЧАТ · выберите проект")
         central.addWidget(self.chat_title)
+        workflow = QFrame()
+        workflow.setObjectName("workflow")
+        guide = QVBoxLayout(workflow)
+        guide.setContentsMargins(14, 11, 14, 11)
+        self.workflow_title = QLabel()
+        self.workflow_title.setObjectName("workflowTitle")
+        self.workflow_text = QLabel()
+        self.workflow_text.setWordWrap(True)
+        guide.addWidget(self.workflow_title)
+        guide.addWidget(self.workflow_text)
+        guide_actions = QHBoxLayout()
+        self.workflow_button = button("Начать", self.workflow_next, True)
+        self.example_button = button("Пример сообщения", self.fill_example)
+        guide_actions.addWidget(self.workflow_button)
+        guide_actions.addWidget(self.example_button)
+        guide_actions.addStretch()
+        guide.addLayout(guide_actions)
+        central.addWidget(workflow)
         self.transcript = SafeBrowser()
         self.transcript.setAcceptDrops(False)
         self.transcript.setOpenLinks(False)
         self.transcript.setOpenExternalLinks(False)
         central.addWidget(self.transcript, 1)
-        self.share = QCheckBox("Разрешить передачу модели числовой сводки FFprobe для этого запроса")
+        self.share = CheckBox("Передать в чат сводку анализа для этого сообщения")
         self.share.setToolTip("Без названий файлов и путей. Аудио, видео и изображения не отправляются.")
         central.addWidget(self.share)
         self.composer = QPlainTextEdit()
         self.composer.setAcceptDrops(False)
-        self.composer.setPlaceholderText("Обсудите монтаж, тайминги, размещение свечи…")
+        self.composer.setPlaceholderText("Напишите вопрос или нажмите «Пример сообщения»…")
         self.composer.setMaximumHeight(125)
         central.addWidget(self.composer)
         controls = QHBoxLayout()
@@ -329,18 +459,22 @@ class MainWindow(QMainWindow):
         studio.addWidget(self.tabs, 1)
         source = QWidget()
         source_layout = QVBoxLayout(source)
-        note = QLabel("Перетащите исходники или выберите файлы/папку. Назначения можно изменить перед копированием.")
-        note.setWordWrap(True)
-        source_layout.addWidget(note)
+        self.source_note = QLabel("Перетащите исходники или выберите файлы/папку.")
+        self.source_note.setWordWrap(True)
+        source_layout.addWidget(self.source_note)
         self.table = QTableWidget(0, 3)
         self.table.setAcceptDrops(False)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setHorizontalHeaderLabels(["Файл", "FFprobe", "Роль"])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         source_layout.addWidget(self.table, 1)
-        source_layout.addWidget(button("Подтвердить распределение и копировать", self.import_sources, True))
-        source_layout.addWidget(button("Анализ проекта · FFprobe", self.analyze))
-        source_layout.addWidget(button("Показать сводку анализа", self.show_analysis))
+        self.import_button = button("Подтвердить распределение и копировать", self.import_sources, True)
+        self.analysis_button = button("Анализ проекта", self.analyze)
+        self.analysis_summary_button = button("Показать сводку анализа", self.show_analysis)
+        source_layout.addWidget(self.import_button)
+        source_layout.addWidget(self.analysis_button)
+        source_layout.addWidget(self.analysis_summary_button)
         self.source_status = QLabel()
         self.source_status.setWordWrap(True)
         source_layout.addWidget(self.source_status)
@@ -363,7 +497,8 @@ class MainWindow(QMainWindow):
 
         preview = QWidget()
         preview_layout = QVBoxLayout(preview)
-        preview_layout.addWidget(button("Создать 3 контрольных кадра", self.preview, True))
+        self.preview_button = button("Создать 3 контрольных кадра", self.preview, True)
+        preview_layout.addWidget(self.preview_button)
         self.preview_status = QLabel("Кадры приблизительные. Проверьте посадку свечи и пламя.")
         self.preview_status.setWordWrap(True)
         preview_layout.addWidget(self.preview_status)
@@ -383,9 +518,12 @@ class MainWindow(QMainWindow):
             frame_layout.addWidget(label)
         scroll.setWidget(frames)
         preview_layout.addWidget(scroll, 1)
-        preview_layout.addWidget(button("Утвердить кадры и запустить рендер", self.render, True))
-        preview_layout.addWidget(button("Открыть результаты", self.open_results))
-        preview_layout.addWidget(button("Копировать в папку результатов", self.export))
+        self.render_button = button("Утвердить кадры и запустить рендер", self.render, True)
+        self.results_button = button("Открыть результаты", self.open_results)
+        self.export_button = button("Копировать в папку результатов", self.export)
+        preview_layout.addWidget(self.render_button)
+        preview_layout.addWidget(self.results_button)
+        preview_layout.addWidget(self.export_button)
         self.tabs.addTab(preview, "Кадры")
 
         self.task_status = QLabel("Готово")
@@ -409,8 +547,72 @@ class MainWindow(QMainWindow):
         self.send_button.setEnabled(bool(self.project and self.session and not busy))
         self.stop_chat.setEnabled(self.chat.busy)
         self.cancel_operation.setEnabled(self.worker is not None)
+        self.refresh_workflow(busy)
+        output = self.project / "output" if self.project else None
+        stage = getattr(self, "stage", "welcome")
+        self.import_button.setEnabled(bool(self.project and self.rows and not busy))
+        self.analysis_button.setEnabled(bool(self.project and stage not in ("sources", "welcome") and not busy))
+        self.analysis_summary_button.setEnabled(bool(output and (output / "analysis.json").is_file() and not busy))
+        self.preview_button.setEnabled(bool(stage in ("preview", "render") and not busy))
+        self.render_button.setEnabled(bool(stage == "render" and not busy))
+        self.results_button.setEnabled(bool(output and output.is_dir() and not busy))
+        self.export_button.setEnabled(bool(stage == "done" and not busy))
         if not busy and self.pending_update:
             QTimer.singleShot(0, self.offer_pending)
+
+    def refresh_workflow(self, busy=False):
+        if not busy:
+            self.stage = core.project_stage(self.project)
+        stage = getattr(self, "stage", "welcome")
+        demo = core.is_demo_project(self.project)
+        prefix = "Тестовый выпуск · " if demo else ""
+        steps = {
+            "welcome": ("Начните здесь", "Создайте новый проект с собственными исходниками или попробуйте готовый тестовый выпуск на 18 секунд.", "Создать тестовый выпуск"),
+            "sources": ("1. Добавьте исходники", "Выберите файлы или папку, укажите роли и подтвердите копирование. Для анализа нужны свеча, три фона, три музыкальные дорожки и герб.", "Подтвердить распределение" if self.rows else "Добавить файлы"),
+            "analyze": (prefix + "1. Выполните анализ" if demo else "2. Выполните анализ", "Все тестовые файлы уже созданы. Ничего писать в чат не нужно: проверим видео и звук локально." if demo else "Проверьте длительность, разрешение и громкость всех назначенных исходников.", "Анализировать"),
+            "preview": (prefix + "2. Создайте три кадра" if demo else "3. Согласуйте план и создайте кадры", "У теста уже есть готовые параметры. Подтвердите создание кадров и посмотрите их справа." if demo else "Обсудите план в чате или задайте параметры вручную. После подтверждения создайте три контрольных кадра.", "Создать три кадра"),
+            "render": (prefix + "3. Проверьте кадры и соберите видео" if demo else "4. Утвердите кадры и соберите видео", "Откройте вкладку «Кадры», проверьте начало, пик и финал. Если устраивает — нажмите кнопку и подтвердите рендер.", "Утвердить и собрать видео"),
+            "done": ("Готово! Видео прошло проверку", "Откройте final.mp4 и просмотрите результат. Исходники сохранены; существующий результат не перезаписывается.", "Открыть видео"),
+            "result": ("Найден результат", "Готовность не подтверждена отчётом проверки. Откройте папку результатов и изучите отчёт.", "Открыть результаты"),
+        }
+        title, description, action = steps[stage]
+        self.workflow_title.setText(title)
+        self.workflow_text.setText(description)
+        self.workflow_button.setText(action)
+        self.workflow_button.setEnabled(not busy)
+        self.example_button.setEnabled(bool(self.project and not busy))
+
+    def workflow_next(self):
+        if not self.require_idle(False):
+            return
+        stage = core.project_stage(self.project)
+        if stage == "welcome":
+            self.new_project(True)
+        elif stage == "sources":
+            self.import_sources() if self.rows else self.attach_files()
+        elif stage == "analyze":
+            self.analyze()
+        elif stage == "preview":
+            self.preview()
+        elif stage == "render":
+            self.tabs.setCurrentIndex(2)
+            self.render()
+        elif stage == "done":
+            self.open_folder(self.project / "output" / "final.mp4")
+        elif stage == "result":
+            self.open_results()
+
+    def fill_example(self):
+        if not self.require_idle():
+            return
+        if core.is_demo_project(self.project):
+            text = "Объясни, как проверить этот 18-секундный тестовый выпуск и на что смотреть в трёх контрольных кадрах."
+        elif core.project_stage(self.project) == "sources":
+            text = "Какие исходники нужны для монтажа и как распределить их по ролям?"
+        else:
+            text = "Помоги согласовать план монтажа: положение свечи, тайминги трёх фаз и звуковые акценты. Какие данные ещё уточнить?"
+        self.composer.setPlainText(text)
+        self.composer.setFocus()
 
     def warning(self, message):
         QMessageBox.warning(self, "Magic Svet® Lab", str(message))
@@ -442,6 +644,8 @@ class MainWindow(QMainWindow):
         else:
             self.project = self.session = None
             self.history = []
+            self.rows = []
+            self.render_sources()
             self.refresh_sessions()
             self.refresh_project()
 
@@ -488,7 +692,14 @@ class MainWindow(QMainWindow):
     def new_project(self, demo):
         if not self.require_idle(False):
             return
-        name, okay = QInputDialog.getText(self, "Новый выпуск", "Имя папки проекта:")
+        default = ""
+        if demo:
+            index = 1
+            while (Path(self.settings["projects"]) / f"test-{index:02d}").exists():
+                index += 1
+            default = f"test-{index:02d}"
+        name, okay = QInputDialog.getText(self, "Тестовый выпуск" if demo else "Новый проект",
+                                          "Название теста:" if demo else "Название проекта:", text=default)
         if okay:
             try:
                 path = core.project_path(self.settings["projects"], name)
@@ -532,7 +743,9 @@ class MainWindow(QMainWindow):
         text = "\n\n".join(("### Вы" if item["role"] == "user" else "### Magic Svet® Lab") +
                            "\n\n" + item["text"] for item in messages)
         if not text:
-            text = "### Здравствуйте.\n\nНачните с исходников и локального анализа. Затем согласуем план монтажа и три контрольных кадра."
+            text = ("### Помощник по монтажу\n\nЧат нужен, если хотите обсудить монтаж или попросить предложить изменения. "
+                    "Для локального теста API и сообщения не нужны — следуйте подсказке вверху.\n\n"
+                    "**Не знаете, что написать?** Нажмите «Пример сообщения». Текст появится в поле ввода, но не отправится сам.")
         self.transcript.document().setMarkdown(
             text, QTextDocument.MarkdownFeature.MarkdownDialectGitHub | QTextDocument.MarkdownFeature.MarkdownNoHTML)
         bar = self.transcript.verticalScrollBar()
@@ -617,6 +830,33 @@ class MainWindow(QMainWindow):
 
     def render_sources(self):
         from desktop_core import SLOTS
+        self.table.setRowCount(0)
+        if not self.rows:
+            paths = sorted(p for p in (self.project / "input").iterdir() if p.is_file()) if self.project else []
+            self.table.setRowCount(len(paths))
+            self.source_note.setText("Исходники этого проекта. Можно добавить другие файлы или папку."
+                                     if paths else "Перетащите исходники или выберите файлы/папку.")
+            report = {}
+            if self.project:
+                try:
+                    report = core.read_json(self.project / "output" / "analysis.json", {})
+                except (ValueError, OSError):
+                    pass
+            for index, path in enumerate(paths):
+                slot = path.stem.lower()
+                info = report.get(slot, {})
+                details = "Ожидает анализа"
+                if info and info.get("file") == path.name:
+                    stream = info.get("stream", {})
+                    duration = info.get("duration")
+                    details = f"{duration:.1f} с" if isinstance(duration, (int, float)) else "Проверено"
+                    if stream.get("width") and stream.get("height"):
+                        details += f" · {stream['width']}×{stream['height']}"
+                self.table.setItem(index, 0, QTableWidgetItem(path.name))
+                self.table.setItem(index, 1, QTableWidgetItem(details))
+                self.table.setItem(index, 2, QTableWidgetItem(SLOTS.get(slot, "Не назначен")))
+            return
+        self.source_note.setText("Проверьте назначения новых файлов перед копированием в проект.")
         self.table.setRowCount(len(self.rows))
         suggested = core.suggest_slots(self.rows)
         for index, row in enumerate(self.rows):
@@ -655,8 +895,8 @@ class MainWindow(QMainWindow):
         if not self.project:
             self.source_status.setText("Выберите проект.")
             return
-        paths = sorted((self.project / "input").iterdir())
-        self.source_status.setText("В проекте: " + (", ".join(p.name for p in paths) or "нет исходников"))
+        paths = [path for path in (self.project / "input").iterdir() if path.is_file()]
+        self.source_status.setText(f"В проекте файлов: {len(paths)}" if paths else "В проекте пока нет исходников.")
 
     def save_config(self):
         if not self.require_idle():
@@ -665,6 +905,7 @@ class MainWindow(QMainWindow):
             value = self.configuration.value()
             core.save_config(self.project, value)
             self.show_frames()
+            self.refresh_controls()
             self.task_status.setText("Параметры сохранены. Создайте новые кадры.")
         except Exception as exc:
             self.warning(exc)
@@ -708,8 +949,9 @@ class MainWindow(QMainWindow):
         if not (self.project / "output" / "analysis.json").is_file():
             self.warning("Сначала выполните анализ проекта.")
             return
-        if QMessageBox.question(self, "Подтверждение плана",
-                                "План, тайминги и положение свечи согласованы? Создать три контрольных кадра?") == QMessageBox.StandardButton.Yes:
+        description = ("В тестовом выпуске используются готовые параметры. Создать три кадра?" if core.is_demo_project(self.project)
+                       else "План, тайминги и положение свечи согласованы? Создать три контрольных кадра?")
+        if QMessageBox.question(self, "Создание контрольных кадров", description) == QMessageBox.StandardButton.Yes:
             self.start_worker("preview", self.project)
 
     def show_frames(self):
@@ -764,7 +1006,7 @@ class MainWindow(QMainWindow):
             self.start_request("export", {"project": str(self.project), "root": root})
 
     def open_folder(self, path):
-        if path and Path(path).is_dir():
+        if path and Path(path).exists():
             from PySide6.QtGui import QDesktopServices
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
@@ -864,6 +1106,7 @@ class MainWindow(QMainWindow):
             self.update_source_status()
         elif action == "analyze":
             self.task_status.setText("Анализ сохранён в output/analysis.json.")
+            self.render_sources()
         elif action == "preview":
             self.show_frames()
             self.preview_status.setText("Три кадра готовы. Проверьте их перед рендером.")
@@ -875,6 +1118,7 @@ class MainWindow(QMainWindow):
                 self.start_request("export", {"project": str(self.project), "root": self.settings["results"]})
         elif action == "update-download":
             self.install_update(data.get("installer"))
+        self.refresh_controls()
 
     def cancel_worker(self):
         if self.worker:
@@ -894,14 +1138,24 @@ class MainWindow(QMainWindow):
             self.refresh_projects(self.project)
 
     def about(self):
-        box = QMessageBox(self)
-        box.setWindowTitle("О программе")
-        box.setText("Magic Svet® Lab · Desktop Edition " + core.VERSION)
-        box.setInformativeText("Локальный монтаж FFmpeg. Обновления только из стабильных GitHub Releases, без автоматических публикаций.")
-        check = box.addButton("Проверить обновления", QMessageBox.ButtonRole.ActionRole)
-        box.addButton(QMessageBox.StandardButton.Close)
-        box.exec()
-        if box.clickedButton() == check:
+        dialog = QDialog(self)
+        dialog.setWindowTitle("О программе")
+        dialog.setMinimumWidth(400)
+        layout = QVBoxLayout(dialog)
+        brand = QLabel("Magic Svet® Lab")
+        brand.setObjectName("brand")
+        layout.addWidget(brand)
+        version = QLabel("Desktop Edition · " + core.VERSION + " · сборка " + core.BUILD)
+        version.setObjectName("subtitle")
+        layout.addWidget(version)
+        description = QLabel("Студия видеомонтажа и звука с интеллектуальным помощником.")
+        description.setWordWrap(True)
+        layout.addWidget(description)
+        actions = QHBoxLayout()
+        actions.addWidget(button("Проверить обновления", lambda: dialog.done(2), True))
+        actions.addWidget(button("Закрыть", dialog.reject))
+        layout.addLayout(actions)
+        if dialog.exec() == 2:
             self.check_updates(True)
 
     def check_updates(self, manual):
@@ -938,7 +1192,7 @@ class MainWindow(QMainWindow):
         info = data.get("update")
         if not info:
             if self.manual_update:
-                QMessageBox.information(self, "Обновления", "Новой стабильной версии нет.")
+                QMessageBox.information(self, "Обновления", "Новых стабильных релизов пока нет. Можно продолжать работу.")
             return
         self.pending_update = info
         self.offer_pending()
@@ -997,6 +1251,7 @@ class MainWindow(QMainWindow):
 def main():
     application = QApplication(sys.argv)
     application.setApplicationName("Magic Svet Lab")
+    install_russian_translation(application)
     if os.name == "nt" and "Segoe UI" not in QFontDatabase.families():
         font_dir = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
         for name in ("segoeui.ttf", "segoeuib.ttf", "segoeuisl.ttf"):
@@ -1020,6 +1275,14 @@ def main():
         return application.exec()
     finally:
         lock.unlock()
+
+
+def install_russian_translation(application):
+    translator = QTranslator(application)
+    translations = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
+    if translator.load("qtbase_ru", translations):
+        application.installTranslator(translator)
+        application.russian_translator = translator
 
 
 if __name__ == "__main__":

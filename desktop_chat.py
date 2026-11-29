@@ -16,7 +16,9 @@ SYSTEM = (
     "подтверждение рендера. Вы не запускаете команды, не меняете файлы и не рендерите. "
     "Используйте только доступные инструменты; предложения применяет пользователь. "
     "Не обещайте медицинские эффекты или доказанное изменение мозговых ритмов. "
-    "Стандарт: 1800 с, 15 с финала, 3 фазы, 10–12 с переходы, -14 LUFS, -1 dBTP. "
+    "Обычный выпуск: 1800 с, 15 с финала, 3 фазы, 10–12 с переходы, -14 LUFS, -1 dBTP. "
+    "Если это тест на 18 секунд, объясните проверку без платных запросов; не меняйте его на 30 минут. "
+    "Не спрашивайте руну, ботанический состав, артикул или рекламные сведения. "
     "Не запрашивайте ключи или оригиналы медиа."
 )
 TOOLS = [
@@ -25,9 +27,7 @@ TOOLS = [
     {"name": "propose_edit", "description": "Предложить изменение только разрешённых параметров монтажа.",
      "input_schema": {"type": "object", "properties": {"changes": {
          "type": "object", "properties": {
-             **{name: {"type": "number"} for name in core.EDITABLE -
-                {"protocol", "rune", "botanicals", "wb_article", "blend", "heartbeat_auto"}},
-             **{name: {"type": "string"} for name in ("protocol", "rune", "botanicals", "wb_article")},
+             **{name: {"type": "number"} for name in core.EDITABLE - {"blend", "heartbeat_auto"}},
              "blend": {"type": "string", "enum": ["screen", "lighten"]},
              "heartbeat_auto": {"type": "boolean"}},
          "additionalProperties": False}}, "required": ["changes"], "additionalProperties": False}},

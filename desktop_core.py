@@ -15,6 +15,7 @@ import gateway
 import lab
 
 VERSION = "0.4.0"
+BUILD = "2"
 DEFAULT_SETTINGS = {
     "projects": str(Path.home() / "Documents" / "Magic Svet Lab" / "Projects"),
     "results": "",
@@ -33,7 +34,6 @@ SLOTS = {
 EDITABLE = {
     "candle_width", "candle_x", "candle_y", "zoom", "peak", "glow",
     "blend", "nature_volume", "fire_volume", "heartbeat_volume", "heartbeat_auto",
-    "protocol", "rune", "botanicals", "wb_article",
 }
 EXPORT_FILES = ("final.mp4", "master.wav", "description.txt", "render_report.json")
 
@@ -163,6 +163,35 @@ def preview_current(project):
         stamp = read_json(output / "preview.json", {})
         return stamp.get("fingerprint") == lab.fingerprint(cfg, files) and all(
             (output / f"preview_{name}.jpg").is_file() for name in ("start", "peak", "end"))
+    except (ValueError, OSError, KeyError, TypeError):
+        return False
+
+
+def project_stage(project):
+    if not project:
+        return "welcome"
+    output = Path(project) / "output"
+    if (output / "final.mp4").is_file():
+        try:
+            report = read_json(output / "render_report.json", {})
+        except (ValueError, OSError):
+            return "result"
+        return "done" if report.get("audio_target_pass") is True else "result"
+    try:
+        lab.load(Path(project))
+    except (ValueError, OSError, KeyError, TypeError):
+        return "sources"
+    if preview_current(project):
+        return "render"
+    return "preview" if (output / "analysis.json").is_file() else "analyze"
+
+
+def is_demo_project(project):
+    if not project:
+        return False
+    try:
+        value = config(project)
+        return (value["duration"], value["width"], value["height"], value["fps"]) == (18, 640, 360, 24)
     except (ValueError, OSError, KeyError, TypeError):
         return False
 
