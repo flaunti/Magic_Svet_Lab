@@ -11,7 +11,7 @@ import lab
 try:
     from PySide6.QtWidgets import QApplication
     from PySide6.QtNetwork import QNetworkReply, QNetworkRequest
-    from desktop import MainWindow, SettingsDialog, STYLE, install_russian_translation
+    from desktop import MainWindow, SettingsDialog, STYLE, install_russian_translation, scaled_style
 except ModuleNotFoundError as exc:
     if exc.name != "PySide6":
         raise
@@ -135,6 +135,33 @@ class DesktopUiTests(unittest.TestCase):
                 window.offer_pending()
                 offer.assert_called_once_with({"tag": "v0.4.1"})
             window.close()
+
+    def test_scale_preferences_window_state_and_dark_table(self):
+        self.assertEqual(core.effective_ui_scale(0, 2560, 1440), 125)
+        self.assertEqual(core.effective_ui_scale(0, 1920, 1080), 115)
+        self.assertEqual(core.effective_ui_scale(150, 1280, 720), 150)
+        self.assertIn("font-size:22px", scaled_style(150))
+        with tempfile.TemporaryDirectory() as temp, patch.object(core, "data_dir", return_value=Path(temp) / "data"):
+            core.save_settings(dict(core.DEFAULT_SETTINGS, projects=str(Path(temp) / "projects"), check_updates=False))
+            window = MainWindow()
+            self.assertTrue(window.isMaximized())
+            self.assertTrue(window.table.verticalHeader().isHidden())
+            self.assertFalse(window.table.isCornerButtonEnabled())
+            window.set_scale(150)
+            self.assertEqual(window.interface_scale, 150)
+            self.assertEqual(core.settings()["ui_scale"], 150)
+            self.assertEqual(window.transcript.document().defaultFont().pixelSize(), 22)
+            settings = SettingsDialog(window.settings, window)
+            self.assertEqual(settings.scale.currentData(), 150)
+            settings.close()
+            window.showNormal()
+            self.application.processEvents()
+            window.close()
+            self.assertTrue((core.data_dir() / "window.json").is_file())
+            reopened = MainWindow()
+            self.assertEqual(reopened.interface_scale, 150)
+            self.assertFalse(reopened.isMaximized())
+            reopened.close()
 
 
 if __name__ == "__main__":

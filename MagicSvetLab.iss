@@ -1,4 +1,4 @@
-#define AppVersion "0.4.0"
+#define AppVersion "0.4.1"
 #define FFmpegArchive "ffmpeg-9.0.2-essentials_build.7z"
 #ifdef TestBuild
 #define ProductId "MagicSvetLab-Test-"

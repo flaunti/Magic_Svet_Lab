@@ -14,8 +14,9 @@ from urllib.parse import urlsplit
 import gateway
 import lab
 
-VERSION = "0.4.0"
-BUILD = "3"
+VERSION = "0.4.1"
+BUILD = "1"
+UI_SCALES = (0, 85, 100, 115, 125, 150, 175, 200)
 FFMPEG_DISTRIBUTION = "ffmpeg-9.0.2-essentials_build"
 DEFAULT_SETTINGS = {
     "projects": str(Path.home() / "Documents" / "Magic Svet Lab" / "Projects"),
@@ -23,6 +24,7 @@ DEFAULT_SETTINGS = {
     "endpoint": gateway.BASE,
     "model": gateway.TEST_MODEL,
     "check_updates": True,
+    "ui_scale": 0,
 }
 SLOTS = {
     "candle": "Свеча", "bg_1": "Фон · начало", "bg_2": "Фон · пик",
@@ -66,7 +68,9 @@ def settings():
     value = read_json(data_dir() / "settings.json", {})
     if not isinstance(value, dict):
         raise ValueError("Неверный формат настроек.")
-    return DEFAULT_SETTINGS | value
+    result = DEFAULT_SETTINGS | value
+    result["ui_scale"] = ui_scale(result["ui_scale"])
+    return result
 
 
 def save_settings(value):
@@ -74,7 +78,25 @@ def save_settings(value):
     value["endpoint"] = endpoint(value["endpoint"])
     if not value["model"].strip():
         raise ValueError("Укажите модель.")
+    value["ui_scale"] = ui_scale(value.get("ui_scale"))
     atomic_json(data_dir() / "settings.json", value)
+
+
+def ui_scale(value):
+    return value if type(value) is int and value in UI_SCALES else 0
+
+
+def effective_ui_scale(value, width, height):
+    selected = ui_scale(value)
+    if selected:
+        return selected
+    if width >= 3000 and height >= 1600:
+        return 150
+    if width >= 2300 and height >= 1250:
+        return 125
+    if width >= 1850 and height >= 950:
+        return 115
+    return 100
 
 
 def endpoint(value):

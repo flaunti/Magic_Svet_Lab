@@ -137,19 +137,19 @@ class UpdateTests(unittest.TestCase):
     def setUp(self):
         self.key = Ed25519PrivateKey.generate()
         self.payload = b"test installer (not executable)"
-        self.manifest = dict(repository=updates.REPO, version="v0.4.1", installer=updates.installer_name("v0.4.1"),
+        self.manifest = dict(repository=updates.REPO, version="v0.4.2", installer=updates.installer_name("v0.4.2"),
                              sha256=hashlib.sha256(self.payload).hexdigest(), size=len(self.payload))
         self.raw = json.dumps(self.manifest).encode()
         self.sig = base64.b64encode(self.key.sign(self.raw))
 
     def test_signed_manifest_and_tampered(self):
-        self.assertEqual(updates.verify_manifest(self.raw, self.sig, "v0.4.1", self.key.public_key()), self.manifest)
+        self.assertEqual(updates.verify_manifest(self.raw, self.sig, "v0.4.2", self.key.public_key()), self.manifest)
         with self.assertRaises(InvalidSignature):
-            updates.verify_manifest(self.raw + b" ", self.sig, "v0.4.1", self.key.public_key())
+            updates.verify_manifest(self.raw + b" ", self.sig, "v0.4.2", self.key.public_key())
         with self.assertRaises(ValueError):
-            updates.verify_manifest(self.raw, self.sig, "v0.4.2", self.key.public_key())
+            updates.verify_manifest(self.raw, self.sig, "v0.4.3", self.key.public_key())
         with self.assertRaises(InvalidSignature):
-            updates.verify_manifest(self.raw, self.sig, "v0.4.1", Ed25519PrivateKey.generate().public_key())
+            updates.verify_manifest(self.raw, self.sig, "v0.4.2", Ed25519PrivateKey.generate().public_key())
 
     def test_download_hash(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -190,7 +190,7 @@ class UpdateTests(unittest.TestCase):
     def test_missing_trust_anchor_fails_closed(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(core, "runtime_path", return_value=Path(temp)):
             with self.assertRaises(ValueError):
-                updates.verify_manifest(self.raw, self.sig, "v0.4.1")
+                updates.verify_manifest(self.raw, self.sig, "v0.4.2")
 
     def test_release_check_download_and_recheck(self):
         tag = self.manifest["version"]

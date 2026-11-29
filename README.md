@@ -1,4 +1,4 @@
-# Magic Svet® Lab — 0.4.0 / Desktop Edition (develop)
+# Magic Svet® Lab — Desktop Edition (develop)
 
 Desktop Edition — приложение `desktop.py` на PySide6, использующее прежний локальный движок. Установщики публикуются только вручную в [GitHub Releases](https://github.com/flaunti/Magic_Svet_Lab/releases). Инструкция запуска, безопасности, сборки и выпуска: [DESKTOP.md](DESKTOP.md); результаты и ограничения проверки: [DESKTOP_TEST_REPORT.md](DESKTOP_TEST_REPORT.md).
 

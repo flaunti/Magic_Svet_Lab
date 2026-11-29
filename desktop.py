@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import uuid
@@ -36,14 +37,14 @@ if len(sys.argv) == 4 and sys.argv[1] == "--worker":
         sys.exit(1)
     sys.exit(0)
 
-from PySide6.QtCore import QLibraryInfo, QLockFile, QPointF, QProcess, QProcessEnvironment, Qt, QTimer, QTranslator, QUrl
-from PySide6.QtGui import QColor, QFontDatabase, QPainter, QPen, QPixmap, QTextDocument
+from PySide6.QtCore import QByteArray, QLibraryInfo, QLockFile, QPointF, QProcess, QProcessEnvironment, Qt, QTimer, QTranslator, QUrl
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QKeySequence, QPainter, QPen, QPixmap, QShortcut, QTextDocument
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame,
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget,
     QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
-    QScrollArea, QSpinBox, QSplitter, QStyle, QStyleOptionButton, QTabWidget, QTableWidget, QTableWidgetItem, QTextBrowser,
+    QScrollArea, QSizePolicy, QSpinBox, QSplitter, QStyle, QStyleOptionButton, QTabWidget, QTableWidget, QTableWidgetItem, QTextBrowser,
     QVBoxLayout, QWidget,
 )
 
@@ -51,13 +52,13 @@ from desktop_chat import ChatClient
 import desktop_models as models
 
 STYLE = """
-QWidget { background:#191b1e; color:#e9e5df; font-family:'Segoe UI'; font-size:13px; }
+QWidget { background:#191b1e; color:#e9e5df; font-family:'Segoe UI'; font-size:15px; }
 QMainWindow, QSplitter { background:#141619; }
 QFrame#panel, QTabWidget::pane { background:#202327; border:1px solid #30343a; border-radius:10px; }
-QLabel#brand { color:#d4b980; font-size:21px; font-weight:600; }
-QLabel#subtitle { color:#9e9c96; font-size:12px; }
-QLabel#section { color:#d4b980; font-weight:600; font-size:14px; }
-QLabel#workflowTitle { color:#e3c58a; font-size:15px; font-weight:600; }
+QLabel#brand { color:#d4b980; font-size:22px; font-weight:600; }
+QLabel#subtitle { color:#9e9c96; font-size:13px; }
+QLabel#section { color:#d4b980; font-weight:600; font-size:15px; }
+QLabel#workflowTitle { color:#e3c58a; font-size:16px; font-weight:600; }
 QFrame#workflow { background:#202327; border:1px solid #554b36; border-radius:9px; }
 QFrame#workflow QLabel { background:transparent; }
 QPushButton { background:#2b2e33; border:1px solid #42454a; padding:8px 12px; border-radius:6px; }
@@ -67,21 +68,50 @@ QPushButton#primary { background:#d2b477; color:#1d1e20; border:0; font-weight:6
 QPushButton#primary:disabled { background:#554a36; color:#a8a29a; }
 QListWidget, QTableWidget, QPlainTextEdit, QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTextBrowser {
     background:#202327; border:1px solid #34373b; border-radius:6px; padding:5px; selection-background-color:#584e37; }
-QHeaderView::section { background:#272a2f; color:#c2b9a7; padding:5px; border:0; }
+QHeaderView, QTableCornerButton::section { background:#272a2f; border:0; }
+QHeaderView::section { background:#272a2f; color:#c2b9a7; padding:6px; border:0; }
+QTableWidget { gridline-color:#24272b; }
 QTabBar::tab { padding:9px 12px; background:#202327; color:#aaa9a4; }
 QTabBar::tab:selected { color:#e3c58a; border-bottom:2px solid #c3a66e; }
 QProgressBar { background:#26292c; border:0; border-radius:5px; text-align:center; }
 QProgressBar::chunk { background:#a88e59; border-radius:5px; }
 QSplitter::handle { background:#15171a; }
-QScrollBar:vertical { background:#202327; width:10px; margin:0; }
+QScrollBar:vertical { background:#202327; width:10px; margin:0; border:0; }
+QScrollBar:horizontal { background:#202327; height:10px; margin:0; border:0; }
 QScrollBar::handle:vertical { background:#55585c; min-height:24px; border-radius:4px; }
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
+QScrollBar::handle:horizontal { background:#55585c; min-width:24px; border-radius:4px; }
+QScrollBar::add-page, QScrollBar::sub-page { background:#202327; border:0; }
+QScrollBar::add-line, QScrollBar::sub-line { height:0; width:0; border:0; background:none; }
 QCheckBox { spacing:9px; padding:3px 0; }
 QCheckBox::indicator { width:19px; height:19px; border:1px solid #827b6c; border-radius:4px; background:#242629; }
 QCheckBox::indicator:hover { border-color:#d2b477; }
 QCheckBox::indicator:checked { background:#d2b477; border-color:#d2b477; }
 QCheckBox::indicator:disabled { background:#34363a; border-color:#55585c; }
 """
+
+
+def scaled_style(percent):
+    return re.sub(r"(\d+)px", lambda match: f"{max(1, round(int(match[1]) * percent / 100))}px", STYLE)
+
+
+def scaled_pixels(value, percent):
+    return max(1, round(value * percent / 100))
+
+
+def dark_title_bar(window):
+    if os.name != "nt" or QApplication.platformName() != "windows":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        flag = ctypes.c_int(1)
+        apply = ctypes.windll.dwmapi.DwmSetWindowAttribute
+        apply.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+        for attribute in (20, 19):
+            if apply(int(window.winId()), attribute, ctypes.byref(flag), ctypes.sizeof(flag)) == 0:
+                break
+    except (OSError, AttributeError, TypeError):
+        pass
 
 
 def button(title, callback, primary=False):
@@ -101,6 +131,32 @@ def section(text):
 class SafeBrowser(QTextBrowser):
     def loadResource(self, kind, name):
         return None
+
+
+class FramePreview(QLabel):
+    def __init__(self):
+        super().__init__("Нет кадра")
+        self.source = QPixmap()
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+    def set_source(self, image):
+        self.source = image
+        if image.isNull():
+            self.clear()
+            self.setText("Нет кадра")
+        else:
+            self.fit_image()
+
+    def fit_image(self):
+        if not self.source.isNull():
+            self.setPixmap(self.source.scaled(max(1, self.width() - 8), max(1, self.height()),
+                                              Qt.AspectRatioMode.KeepAspectRatio,
+                                              Qt.TransformationMode.SmoothTransformation))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit_image()
 
 
 class CheckBox(QCheckBox):
@@ -129,11 +185,21 @@ class SettingsDialog(QDialog):
     def __init__(self, settings, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Настройки")
-        self.resize(690, 415)
+        screen = (parent.screen() if parent else QApplication.primaryScreen()).availableGeometry()
+        percent = getattr(parent, "interface_scale", 100)
+        self.resize(min(scaled_pixels(690, percent), int(screen.width() * .9)),
+                    min(scaled_pixels(500, percent), int(screen.height() * .9)))
         self.value = dict(settings)
         self.catalog = QNetworkAccessManager(self)
         self.catalog_reply = None
-        form = QFormLayout(self)
+        outer = QVBoxLayout(self)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        container = QWidget()
+        form = QFormLayout(container)
+        scroll.setWidget(container)
+        outer.addWidget(scroll)
         self.inputs = {}
         for field, label in (("projects", "Папка проектов"), ("results", "Папка копий результатов")):
             edit = QLineEdit(settings[field])
@@ -153,7 +219,7 @@ class SettingsDialog(QDialog):
         actions.addWidget(self.model_refresh)
         actions.addWidget(button("Другая модель…", self.custom_model))
         form.addRow(actions)
-        self.model_status = QLabel("Предустановленные варианты. Обновите список после ввода или сохранения ключа.")
+        self.model_status = QLabel("Обновить каталог можно с ключом API.")
         self.model_status.setWordWrap(True)
         self.model_status.setObjectName("subtitle")
         form.addRow(self.model_status)
@@ -161,15 +227,24 @@ class SettingsDialog(QDialog):
         self.key.setEchoMode(QLineEdit.EchoMode.Password)
         self.key.setPlaceholderText("Оставьте пустым, если ключ уже сохранён")
         form.addRow("API-ключ", self.key)
+        self.scale = QComboBox()
+        for percent in core.UI_SCALES:
+            self.scale.addItem("Автоматически" if not percent else f"{percent}%", percent)
+        self.scale.setCurrentIndex(self.scale.findData(core.ui_scale(settings.get("ui_scale"))))
+        form.addRow("Масштаб интерфейса", self.scale)
+        self.scale.setToolTip("Также можно менять масштаб Ctrl+ плюс/минус, Ctrl+0 — авто.")
         self.auto = CheckBox("Проверять обновления при запуске")
         self.auto.setChecked(settings["check_updates"])
         form.addRow(self.auto)
-        note = QLabel("Для локального монтажа ключ не нужен. Для чата используется ключ выбранного сервиса. "
-                      "Он хранится защищённо на этом компьютере. Медиа не отправляются.")
+        note = QLabel("Ключ нужен только для чата. Медиа не отправляются.")
         note.setWordWrap(True)
         form.addRow(note)
         form.addRow(button("Удалить ключ этого API", self.forget),
                     button("Сохранить", self.save, True))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        dark_title_bar(self)
 
     def set_models(self, names, selected):
         self.model.clear()
@@ -257,6 +332,7 @@ class SettingsDialog(QDialog):
             self.value.update({key: edit.text().strip() for key, edit in self.inputs.items()})
             self.value["model"] = self.model.currentData()
             self.value["check_updates"] = self.auto.isChecked()
+            self.value["ui_scale"] = self.scale.currentData()
             if not self.value["projects"]:
                 raise ValueError("Выберите папку проектов.")
             self.value["endpoint"] = core.endpoint(self.value["endpoint"])
@@ -346,9 +422,7 @@ class ConfigForm(QWidget):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Magic Svet® Lab · Desktop Edition " + core.VERSION)
-        self.resize(1480, 870)
-        self.setMinimumSize(1000, 650)
+        self.setWindowTitle("Magic Svet® Lab")
         self.setAcceptDrops(True)
         self.settings = core.settings()
         self.project = None
@@ -369,6 +443,14 @@ class MainWindow(QMainWindow):
         self.chat.proposal.connect(self.on_proposal)
         self.chat.done.connect(self.on_chat_done)
         self.build()
+        self.apply_interface_scale(self.settings["ui_scale"], initial=True)
+        self.restore_window_state()
+        self.zoom_shortcuts = []
+        for sequence, action in (("Ctrl+=", lambda: self.change_scale(1)), ("Ctrl++", lambda: self.change_scale(1)),
+                                 ("Ctrl+-", lambda: self.change_scale(-1)), ("Ctrl+0", lambda: self.set_scale(0))):
+            shortcut = QShortcut(QKeySequence(sequence), self)
+            shortcut.activated.connect(action)
+            self.zoom_shortcuts.append(shortcut)
         self.refresh_projects()
         if self.settings["check_updates"]:
             QTimer.singleShot(1200, lambda: self.check_updates(False))
@@ -376,45 +458,49 @@ class MainWindow(QMainWindow):
     def build(self):
         main = QWidget()
         outer = QVBoxLayout(main)
+        self.outer_layout = outer
         outer.setContentsMargins(18, 15, 18, 14)
         top = QHBoxLayout()
-        brand = QLabel("Magic Svet®  /  LAB")
+        brand = QLabel("Magic Svet® Lab")
         brand.setObjectName("brand")
         top.addWidget(brand)
-        subtitle = QLabel("DESKTOP EDITION  ·  " + core.VERSION + "   /   СБОРКА " + core.BUILD)
-        subtitle.setObjectName("subtitle")
-        top.addWidget(subtitle)
         top.addStretch()
         top.addWidget(button("Настройки", self.show_settings))
         top.addWidget(button("О программе", self.about))
         outer.addLayout(top)
         split = QSplitter(Qt.Orientation.Horizontal)
+        self.split = split
+        split.setChildrenCollapsible(False)
         outer.addWidget(split, 1)
         sidebar = QWidget()
-        sidebar.setMaximumWidth(285)
+        self.sidebar = sidebar
         left = QVBoxLayout(sidebar)
         left.addWidget(section("ПРОЕКТЫ"))
         left.addWidget(button("+  Новый проект", lambda: self.new_project(False), True))
         left.addWidget(button("Тестовый выпуск · 18 с", lambda: self.new_project(True)))
         left.addWidget(button("Открыть существующий…", self.open_project))
         self.project_list = QListWidget()
+        self.project_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.project_list.currentRowChanged.connect(self.select_project)
         left.addWidget(self.project_list, 3)
         left.addWidget(section("СЕССИИ ЧАТА"))
         left.addWidget(button("+  Новая сессия", self.new_session))
         self.session_list = QListWidget()
+        self.session_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.session_list.currentRowChanged.connect(self.select_session)
         left.addWidget(self.session_list, 2)
         left.addWidget(button("Папка проекта", lambda: self.open_folder(self.project)))
         split.addWidget(sidebar)
 
         center = QWidget()
+        self.center = center
         central = QVBoxLayout(center)
         self.chat_title = section("ЧАТ · выберите проект")
         central.addWidget(self.chat_title)
         workflow = QFrame()
         workflow.setObjectName("workflow")
         guide = QVBoxLayout(workflow)
+        self.guide_layout = guide
         guide.setContentsMargins(14, 11, 14, 11)
         self.workflow_title = QLabel()
         self.workflow_title.setObjectName("workflowTitle")
@@ -455,9 +541,9 @@ class MainWindow(QMainWindow):
         split.addWidget(center)
 
         right = QWidget()
-        right.setMaximumWidth(515)
+        self.studio = right
         studio = QVBoxLayout(right)
-        studio.addWidget(section("МОНТАЖНАЯ ЛАБОРАТОРИЯ"))
+        studio.addWidget(section("МОНТАЖ"))
         self.tabs = QTabWidget()
         studio.addWidget(self.tabs, 1)
         source = QWidget()
@@ -468,13 +554,15 @@ class MainWindow(QMainWindow):
         self.table = QTableWidget(0, 3)
         self.table.setAcceptDrops(False)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.setHorizontalHeaderLabels(["Файл", "FFprobe", "Роль"])
+        self.table.setHorizontalHeaderLabels(["Файл", "Анализ", "Роль"])
+        self.table.verticalHeader().hide()
+        self.table.setCornerButtonEnabled(False)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         source_layout.addWidget(self.table, 1)
-        self.import_button = button("Подтвердить распределение и копировать", self.import_sources, True)
+        self.import_button = button("Импортировать", self.import_sources, True)
         self.analysis_button = button("Анализ проекта", self.analyze)
-        self.analysis_summary_button = button("Показать сводку анализа", self.show_analysis)
+        self.analysis_summary_button = button("Сводка анализа", self.show_analysis)
         source_layout.addWidget(self.import_button)
         source_layout.addWidget(self.analysis_button)
         source_layout.addWidget(self.analysis_summary_button)
@@ -500,7 +588,7 @@ class MainWindow(QMainWindow):
 
         preview = QWidget()
         preview_layout = QVBoxLayout(preview)
-        self.preview_button = button("Создать 3 контрольных кадра", self.preview, True)
+        self.preview_button = button("Создать три кадра", self.preview, True)
         preview_layout.addWidget(self.preview_button)
         self.preview_status = QLabel("Кадры приблизительные. Проверьте посадку свечи и пламя.")
         self.preview_status.setWordWrap(True)
@@ -512,7 +600,7 @@ class MainWindow(QMainWindow):
         self.images = []
         for name, key in zip(("Начало", "Пик", "Финал"), ("start", "peak", "end")):
             frame_layout.addWidget(section(name))
-            label = QLabel("Нет кадра")
+            label = FramePreview()
             label.setMinimumHeight(190)
             label.setAlignment(Qt.AlignmentFlag.AlignCenter)
             label.setToolTip("Двойной щелчок — увеличить")
@@ -521,9 +609,9 @@ class MainWindow(QMainWindow):
             frame_layout.addWidget(label)
         scroll.setWidget(frames)
         preview_layout.addWidget(scroll, 1)
-        self.render_button = button("Утвердить кадры и запустить рендер", self.render, True)
+        self.render_button = button("Утвердить и рендерить", self.render, True)
         self.results_button = button("Открыть результаты", self.open_results)
-        self.export_button = button("Копировать в папку результатов", self.export)
+        self.export_button = button("Копировать результаты", self.export)
         preview_layout.addWidget(self.render_button)
         preview_layout.addWidget(self.results_button)
         preview_layout.addWidget(self.export_button)
@@ -538,10 +626,87 @@ class MainWindow(QMainWindow):
         self.cancel_operation = button("Остановить операцию", self.cancel_worker)
         studio.addWidget(self.cancel_operation)
         split.addWidget(right)
-        split.setSizes([245, 740, 455])
+        split.setStretchFactor(0, 1)
         split.setStretchFactor(1, 3)
+        split.setStretchFactor(2, 2)
         self.setCentralWidget(main)
         self.refresh_controls()
+
+    def apply_interface_scale(self, requested, initial=False):
+        screen = self.screen() or QApplication.primaryScreen()
+        area = screen.availableGeometry()
+        percent = core.effective_ui_scale(requested, area.width(), area.height())
+        self.interface_scale = percent
+        px = lambda value: scaled_pixels(value, percent)
+        application = QApplication.instance()
+        application.setStyleSheet(scaled_style(percent))
+        font = QFont("Segoe UI")
+        font.setPixelSize(px(15))
+        self.transcript.document().setDefaultFont(font)
+        self.outer_layout.setContentsMargins(px(16), px(12), px(16), px(12))
+        self.guide_layout.setContentsMargins(px(12), px(9), px(12), px(9))
+        self.split.setHandleWidth(px(5))
+        self.sidebar.setMinimumWidth(min(px(205), int(area.width() * .23)))
+        self.center.setMinimumWidth(min(px(300), int(area.width() * .32)))
+        self.studio.setMinimumWidth(min(px(325), int(area.width() * .36)))
+        self.setMinimumSize(min(px(900), int(area.width() * .96)), min(px(570), int(area.height() * .95)))
+        self.composer.setMaximumHeight(px(125))
+        self.table.verticalHeader().setDefaultSectionSize(px(31))
+        for label in self.images:
+            label.setMinimumHeight(px(190))
+            label.fit_image()
+        if initial:
+            self.resize(int(area.width() * .94), int(area.height() * .92))
+            self.move(area.center() - self.rect().center())
+            self.split.setSizes([int(area.width() * .18), int(area.width() * .50), int(area.width() * .32)])
+
+    def set_scale(self, percent):
+        if self.settings["ui_scale"] == percent:
+            return
+        try:
+            settings = self.settings | {"ui_scale": core.ui_scale(percent)}
+            core.save_settings(settings)
+            self.settings = settings
+            self.apply_interface_scale(settings["ui_scale"])
+        except (OSError, ValueError) as exc:
+            self.warning(exc)
+
+    def change_scale(self, direction):
+        choices = [value for value in core.UI_SCALES if value]
+        current = self.interface_scale
+        candidates = [value for value in choices if value > current] if direction > 0 else [
+            value for value in choices if value < current]
+        if candidates:
+            self.set_scale(min(candidates) if direction > 0 else max(candidates))
+
+    def restore_window_state(self):
+        try:
+            state = core.read_json(core.data_dir() / "window.json", {})
+            encoded = state.get("geometry", "")
+            if encoded and self.restoreGeometry(QByteArray.fromBase64(encoded.encode("ascii"))):
+                sizes = state.get("split")
+                if isinstance(sizes, list) and len(sizes) == 3 and all(type(value) is int and value > 0 for value in sizes):
+                    self.split.setSizes(sizes)
+                return
+        except (ValueError, OSError, TypeError, AttributeError):
+            pass
+        self.setWindowState(self.windowState() | Qt.WindowState.WindowMaximized)
+
+    def save_window_state(self):
+        try:
+            core.atomic_json(core.data_dir() / "window.json", {
+                "geometry": bytes(self.saveGeometry().toBase64()).decode("ascii"),
+                "split": self.split.sizes(),
+            })
+        except (ValueError, OSError):
+            pass
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        dark_title_bar(self)
+        if not getattr(self, "_screen_connected", False) and self.windowHandle():
+            self.windowHandle().screenChanged.connect(lambda _: self.apply_interface_scale(self.settings["ui_scale"]))
+            self._screen_connected = True
 
     def refresh_controls(self):
         busy = bool(self.worker or self.chat.busy)
@@ -570,17 +735,18 @@ class MainWindow(QMainWindow):
         demo = core.is_demo_project(self.project)
         prefix = "Тестовый выпуск · " if demo else ""
         steps = {
-            "welcome": ("Начните здесь", "Создайте новый проект с собственными исходниками или попробуйте готовый тестовый выпуск на 18 секунд.", "Создать тестовый выпуск"),
-            "sources": ("1. Добавьте исходники", "Выберите файлы или папку, укажите роли и подтвердите копирование. Для анализа нужны свеча, три фона, три музыкальные дорожки и герб.", "Подтвердить распределение" if self.rows else "Добавить файлы"),
-            "analyze": (prefix + "1. Выполните анализ" if demo else "2. Выполните анализ", "Все тестовые файлы уже созданы. Ничего писать в чат не нужно: проверим видео и звук локально." if demo else "Проверьте длительность, разрешение и громкость всех назначенных исходников.", "Анализировать"),
-            "preview": (prefix + "2. Создайте три кадра" if demo else "3. Согласуйте план и создайте кадры", "У теста уже есть готовые параметры. Подтвердите создание кадров и посмотрите их справа." if demo else "Обсудите план в чате или задайте параметры вручную. После подтверждения создайте три контрольных кадра.", "Создать три кадра"),
-            "render": (prefix + "3. Проверьте кадры и соберите видео" if demo else "4. Утвердите кадры и соберите видео", "Откройте вкладку «Кадры», проверьте начало, пик и финал. Если устраивает — нажмите кнопку и подтвердите рендер.", "Утвердить и собрать видео"),
-            "done": ("Готово! Видео прошло проверку", "Откройте final.mp4 и просмотрите результат. Исходники сохранены; существующий результат не перезаписывается.", "Открыть видео"),
-            "result": ("Найден результат", "Готовность не подтверждена отчётом проверки. Откройте папку результатов и изучите отчёт.", "Открыть результаты"),
+            "welcome": ("Начните с проекта", "Создайте проект или запустите тест на 18 секунд.", "Создать тестовый выпуск"),
+            "sources": ("1. Добавьте исходники", "Назначьте роли: свеча, три фона, три музыкальные дорожки, герб.", "Импортировать" if self.rows else "Добавить файлы"),
+            "analyze": (prefix + "1. Анализ" if demo else "2. Анализ", "Тест готов. Чат не нужен." if demo else "Проверьте видео и звук.", "Анализировать"),
+            "preview": (prefix + "2. Контрольные кадры" if demo else "3. Контрольные кадры", "Проверьте три кадра справа." if demo else "Согласуйте план и создайте кадры.", "Создать три кадра"),
+            "render": (prefix + "3. Рендер" if demo else "4. Рендер", "Проверьте начало, пик и финал.", "Утвердить и собрать видео"),
+            "done": ("Видео готово", "", "Открыть видео"),
+            "result": ("Найден результат", "Проверьте отчёт.", "Открыть результаты"),
         }
         title, description, action = steps[stage]
         self.workflow_title.setText(title)
         self.workflow_text.setText(description)
+        self.workflow_text.setVisible(bool(description))
         self.workflow_button.setText(action)
         self.workflow_button.setEnabled(not busy)
         self.example_button.setEnabled(bool(self.project and not busy))
@@ -743,12 +909,11 @@ class MainWindow(QMainWindow):
 
     def show_chat(self):
         messages = self.session["messages"] if self.session else []
-        text = "\n\n".join(("### Вы" if item["role"] == "user" else "### Magic Svet® Lab") +
-                           "\n\n" + item["text"] for item in messages)
+        text = "\n\n---\n\n".join(("### Вы" if item["role"] == "user" else "### Magic Svet® Lab") +
+                           "\n\n" + item["text"] + ("\n\n_" + item["error"] + "_" if item.get("error") else "")
+                           for item in messages)
         if not text:
-            text = ("### Помощник по монтажу\n\nЧат нужен, если хотите обсудить монтаж или попросить предложить изменения. "
-                    "Для локального теста API и сообщения не нужны — следуйте подсказке вверху.\n\n"
-                    "**Не знаете, что написать?** Нажмите «Пример сообщения». Текст появится в поле ввода, но не отправится сам.")
+            text = "Напишите вопрос о монтаже или выберите «Пример сообщения»."
         self.transcript.document().setMarkdown(
             text, QTextDocument.MarkdownFeature.MarkdownDialectGitHub | QTextDocument.MarkdownFeature.MarkdownNoHTML)
         bar = self.transcript.verticalScrollBar()
@@ -762,16 +927,17 @@ class MainWindow(QMainWindow):
             return
         messages = self.session["messages"]
         messages.append({"role": "user", "text": text})
+        messages.append({"role": "assistant", "text": ""})
         try:
             self.chat.start(self.settings, messages, self.project, self.share.isChecked())
         except Exception as exc:
             messages.pop()
+            messages.pop()
             self.warning(exc)
             return
-        if len(messages) == 1:
+        if len(messages) == 2:
             self.session["title"] = text[:45].replace("\n", " ")
             self.refresh_sessions()
-        messages.append({"role": "assistant", "text": ""})
         self.composer.clear()
         self.share.setChecked(False)
         self.persist()
@@ -784,7 +950,7 @@ class MainWindow(QMainWindow):
 
     def on_chat_done(self, reason):
         if reason:
-            self.session["messages"][-1]["text"] += "\n\n_" + reason + "_"
+            self.session["messages"][-1]["error"] = reason
         self.persist()
         self.show_chat()
         self.refresh_controls()
@@ -964,12 +1130,9 @@ class MainWindow(QMainWindow):
         for label, name in zip(self.images, ("start", "peak", "end")):
             path = self.project / "output" / f"preview_{name}.jpg" if self.project else None
             if path and path.is_file():
-                pixmap = QPixmap(str(path))
-                label.setPixmap(pixmap.scaled(335, 190, Qt.AspectRatioMode.KeepAspectRatio,
-                                               Qt.TransformationMode.SmoothTransformation))
+                label.set_source(QPixmap(str(path)))
             else:
-                label.clear()
-                label.setText("Нет кадра")
+                label.set_source(QPixmap())
 
     def view_frame(self, name):
         if not self.project:
@@ -1137,6 +1300,7 @@ class MainWindow(QMainWindow):
         dialog = SettingsDialog(self.settings, self)
         if dialog.exec():
             self.settings = dialog.value
+            self.apply_interface_scale(self.settings["ui_scale"])
             self.refresh_projects(self.project)
 
     def about(self):
@@ -1147,10 +1311,10 @@ class MainWindow(QMainWindow):
         brand = QLabel("Magic Svet® Lab")
         brand.setObjectName("brand")
         layout.addWidget(brand)
-        version = QLabel("Desktop Edition · " + core.VERSION + " · сборка " + core.BUILD)
+        version = QLabel("Версия " + core.VERSION)
         version.setObjectName("subtitle")
         layout.addWidget(version)
-        description = QLabel("Студия видеомонтажа и звука с интеллектуальным помощником.")
+        description = QLabel("Студия видеомонтажа и звука.")
         description.setWordWrap(True)
         layout.addWidget(description)
         actions = QHBoxLayout()
@@ -1247,12 +1411,14 @@ class MainWindow(QMainWindow):
                 process, self.check_process = self.check_process, None
                 process.kill()
                 process.waitForFinished(3000)
+            self.save_window_state()
             event.accept()
 
 
 def main():
     application = QApplication(sys.argv)
     application.setApplicationName("Magic Svet Lab")
+    application.setStyle("Fusion")
     install_russian_translation(application)
     if os.name == "nt" and "Segoe UI" not in QFontDatabase.families():
         font_dir = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
