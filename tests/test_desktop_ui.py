@@ -11,7 +11,7 @@ import lab
 try:
     from PySide6.QtWidgets import QApplication
     from PySide6.QtNetwork import QNetworkReply, QNetworkRequest
-    from desktop import MainWindow, SettingsDialog, STYLE, install_russian_translation, scaled_style
+    from desktop import MainWindow, SettingsDialog, STYLE, app_icon, install_russian_translation, scaled_style
 except ModuleNotFoundError as exc:
     if exc.name != "PySide6":
         raise
@@ -27,6 +27,13 @@ class DesktopUiTests(unittest.TestCase):
         cls.application.setStyleSheet(STYLE)
         install_russian_translation(cls.application)
 
+    def test_application_icon(self):
+        icon = app_icon()
+        self.assertFalse(icon.isNull())
+        self.assertEqual({(size.width(), size.height()) for size in icon.availableSizes()},
+                         {(s, s) for s in (16, 24, 32, 48, 64, 128, 256)})
+        self.assertLess(icon.pixmap(32, 32).toImage().pixelColor(0, 0).alpha(), 255)
+
     def test_window_sessions_and_configuration(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(core, "data_dir", return_value=Path(temp) / "data"):
             root = Path(temp) / "projects"
@@ -34,6 +41,7 @@ class DesktopUiTests(unittest.TestCase):
             lab.init(project)
             core.save_settings(dict(core.DEFAULT_SETTINGS, projects=str(root), check_updates=False))
             window = MainWindow()
+            self.assertFalse(window.windowIcon().isNull())
             window.show()
             self.application.processEvents()
             self.assertEqual(window.project, project)

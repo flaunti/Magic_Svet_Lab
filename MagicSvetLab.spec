@@ -6,7 +6,8 @@ from pathlib import Path
 
 root = Path(SPECPATH)
 key = os.environ.get("MAGIC_UPDATE_PUBLIC_KEY")
-datas = [(str(root / "THIRD_PARTY_NOTICES.md"), "licenses")]
+icon = str(root / "assets" / "magic_svet_lab.ico")
+datas = [(str(root / "THIRD_PARTY_NOTICES.md"), "licenses"), (icon, "assets")]
 binaries = []
 if os.environ.get("MAGIC_FFMPEG_MODE") != "online":
     ffmpeg = Path(os.environ["MAGIC_FFMPEG_DIR"])
@@ -33,7 +34,7 @@ a = Analysis([str(root / "desktop.py")], pathex=[str(root)], binaries=binaries, 
              excludes=["tkinter", "PyQt5", "PyQt6"], noarchive=False)
 pyz = PYZ(a.pure)
 gui = EXE(pyz, a.scripts, [], exclude_binaries=True, name="MagicSvetLab",
-          debug=False, strip=False, upx=False, console=False)
+          debug=False, strip=False, upx=False, console=False, icon=icon)
 worker = EXE(pyz, a.scripts, [], exclude_binaries=True, name="MagicSvetLabWorker",
-             debug=False, strip=False, upx=False, console=True)
+             debug=False, strip=False, upx=False, console=True, icon=icon)
 coll = COLLECT(gui, worker, a.binaries, a.datas, strip=False, upx=False, name="MagicSvetLab")

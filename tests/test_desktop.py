@@ -201,10 +201,11 @@ class UpdateTests(unittest.TestCase):
         data = {updates.LATEST: json.dumps(release).encode(), urls[updates.MANIFEST]: self.raw,
                 urls[updates.SIGNATURE]: self.sig}
         with tempfile.TemporaryDirectory() as temp, patch.object(core, "data_dir", return_value=Path(temp)), patch.object(
+                core, "VERSION", "0.4.1"), patch.object(
                 updates, "public_key", return_value=self.key.public_key()), patch.object(
                 updates, "read_url", side_effect=lambda url, maximum: data[url]), patch.object(
                 updates, "open_url", return_value=io.BytesIO(self.payload)):
-            info = updates.check()
+            info = updates.check(current="0.4.1")
             self.assertEqual(info["notes"], "changes")
             path = updates.download(info)
             self.assertEqual(updates.verified_installer(info, path), path)

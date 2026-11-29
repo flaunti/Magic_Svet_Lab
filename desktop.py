@@ -38,7 +38,7 @@ if len(sys.argv) == 4 and sys.argv[1] == "--worker":
     sys.exit(0)
 
 from PySide6.QtCore import QByteArray, QLibraryInfo, QLockFile, QPointF, QProcess, QProcessEnvironment, Qt, QTimer, QTranslator, QUrl
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QKeySequence, QPainter, QPen, QPixmap, QShortcut, QTextDocument
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut, QTextDocument
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame,
@@ -419,10 +419,15 @@ class ConfigForm(QWidget):
         return result
 
 
+def app_icon():
+    return QIcon(str(core.runtime_path() / "assets" / "magic_svet_lab.ico"))
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Magic Svet® Lab")
+        self.setWindowIcon(app_icon())
         self.setAcceptDrops(True)
         self.settings = core.settings()
         self.project = None
@@ -1418,6 +1423,7 @@ class MainWindow(QMainWindow):
 def main():
     application = QApplication(sys.argv)
     application.setApplicationName("Magic Svet Lab")
+    application.setWindowIcon(app_icon())
     application.setStyle("Fusion")
     install_russian_translation(application)
     if os.name == "nt" and "Segoe UI" not in QFontDatabase.families():
