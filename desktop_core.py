@@ -15,7 +15,8 @@ import gateway
 import lab
 
 VERSION = "0.4.0"
-BUILD = "2"
+BUILD = "3"
+FFMPEG_DISTRIBUTION = "ffmpeg-9.0.2-essentials_build"
 DEFAULT_SETTINGS = {
     "projects": str(Path.home() / "Documents" / "Magic Svet Lab" / "Projects"),
     "results": "",
@@ -347,6 +348,14 @@ def export_results(project, root):
 
 def runtime_path():
     return Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+
+
+def bundled_ffmpeg_directory():
+    root = runtime_path() / "ffmpeg"
+    for candidate in (root, root / FFMPEG_DISTRIBUTION / "bin"):
+        if all((candidate / name).is_file() for name in ("ffmpeg.exe", "ffprobe.exe")):
+            return candidate
+    return None
 
 
 def engine_command(action, argument):

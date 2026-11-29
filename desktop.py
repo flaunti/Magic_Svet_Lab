@@ -13,8 +13,8 @@ import desktop_core as core
 
 if len(sys.argv) > 1 and sys.argv[1] == "--console-engine":
     import lab
-    bundled = core.runtime_path() / "ffmpeg"
-    if bundled.is_dir():
+    bundled = core.bundled_ffmpeg_directory()
+    if bundled:
         os.environ["PATH"] = str(bundled) + os.pathsep + os.environ.get("PATH", "")
     sys.argv.pop(1)
     try:
@@ -26,6 +26,9 @@ if len(sys.argv) > 1 and sys.argv[1] == "--console-engine":
 
 if len(sys.argv) == 4 and sys.argv[1] == "--worker":
     import desktop_worker
+    bundled = core.bundled_ffmpeg_directory()
+    if bundled:
+        os.environ["PATH"] = str(bundled) + os.pathsep + os.environ.get("PATH", "")
     try:
         desktop_worker.main(sys.argv[2], sys.argv[3])
     except Exception as exc:
@@ -1039,9 +1042,8 @@ class MainWindow(QMainWindow):
 
     def worker_environment(self):
         environment = QProcessEnvironment.systemEnvironment()
-        runtime = core.runtime_path()
-        bundled = runtime / "ffmpeg"
-        if bundled.is_dir():
+        bundled = core.bundled_ffmpeg_directory()
+        if bundled:
             environment.insert("PATH", str(bundled) + os.pathsep + environment.value("PATH"))
         environment.insert("PYTHONUTF8", "1")
         return environment

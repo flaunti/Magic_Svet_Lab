@@ -1,8 +1,11 @@
 param(
-    [Parameter(Mandatory=$true)][string]$FFmpegDirectory,
-    [Parameter(Mandatory=$true)][string]$FFmpegNotice,
+    [string]$FFmpegDirectory,
+    [string]$FFmpegNotice,
+    [string]$LicenseDirectory,
     [string]$PublicKey,
     [string]$Iscc,
+    [switch]$OnlineFFmpeg,
+    [switch]$TestInstaller,
     [switch]$Development
 )
 $ErrorActionPreference = 'Stop'
@@ -10,10 +13,26 @@ Set-Location -LiteralPath $PSScriptRoot
 $python = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
 if (-not (Test-Path -LiteralPath $python)) { throw 'Create .venv and install requirements-build.txt first.' }
 $env:PYINSTALLER_CONFIG_DIR = Join-Path $PSScriptRoot 'build\pyinstaller-cache'
-$env:MAGIC_FFMPEG_DIR = (Resolve-Path -LiteralPath $FFmpegDirectory).Path
-$env:MAGIC_FFMPEG_NOTICE = (Resolve-Path -LiteralPath $FFmpegNotice).Path
-foreach ($name in @('bin\ffmpeg.exe','bin\ffprobe.exe','LICENSE')) {
-    if (-not (Test-Path -LiteralPath (Join-Path $env:MAGIC_FFMPEG_DIR $name))) { throw "FFmpeg distribution lacks $name" }
+if ($OnlineFFmpeg) {
+    $env:MAGIC_FFMPEG_MODE = 'online'
+} else {
+    $env:MAGIC_FFMPEG_MODE = 'bundled'
+    if (-not $FFmpegDirectory -or -not $FFmpegNotice) { throw 'Specify FFmpegDirectory and FFmpegNotice for local development builds.' }
+    $env:MAGIC_FFMPEG_DIR = (Resolve-Path -LiteralPath $FFmpegDirectory).Path
+    $env:MAGIC_FFMPEG_NOTICE = (Resolve-Path -LiteralPath $FFmpegNotice).Path
+    foreach ($name in @('bin\ffmpeg.exe','bin\ffprobe.exe','LICENSE')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $env:MAGIC_FFMPEG_DIR $name))) { throw "FFmpeg distribution lacks $name" }
+    }
+}
+if ($LicenseDirectory) {
+    $env:MAGIC_LICENSE_DIR = (Resolve-Path -LiteralPath $LicenseDirectory).Path
+    foreach ($name in @('LGPL-3.0-only.txt','GPL-3.0-only.txt')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $env:MAGIC_LICENSE_DIR $name))) { throw "Missing license: $name" }
+    }
+} elseif (-not $Development) {
+    throw 'Specify LicenseDirectory with GNU LGPLv3 and GPLv3 license texts.'
+} else {
+    Remove-Item Env:MAGIC_LICENSE_DIR -ErrorAction SilentlyContinue
 }
 if ($PublicKey) {
     $env:MAGIC_UPDATE_PUBLIC_KEY = (Resolve-Path -LiteralPath $PublicKey).Path
@@ -26,6 +45,10 @@ else { Remove-Item Env:MAGIC_UPDATE_PUBLIC_KEY -ErrorAction SilentlyContinue }
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed.' }
 if ($Iscc) {
     if ($Development) { throw 'Development builds cannot produce a release installer.' }
-    & $Iscc (Join-Path $PSScriptRoot 'MagicSvetLab.iss')
+    if (-not $OnlineFFmpeg) { throw 'The distributable installer must obtain verified FFmpeg from its upstream publisher.' }
+    $arguments = @('/DOnlineFFmpeg')
+    if ($TestInstaller) { $arguments += '/DTestBuild' }
+    $arguments += (Join-Path $PSScriptRoot 'MagicSvetLab.iss')
+    & $Iscc @arguments
     if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed.' }
 }
