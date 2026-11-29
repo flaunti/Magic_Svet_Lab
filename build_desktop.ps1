@@ -9,6 +9,7 @@ $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $python = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
 if (-not (Test-Path -LiteralPath $python)) { throw 'Create .venv and install requirements-build.txt first.' }
+$env:PYINSTALLER_CONFIG_DIR = Join-Path $PSScriptRoot 'build\pyinstaller-cache'
 $env:MAGIC_FFMPEG_DIR = (Resolve-Path -LiteralPath $FFmpegDirectory).Path
 $env:MAGIC_FFMPEG_NOTICE = (Resolve-Path -LiteralPath $FFmpegNotice).Path
 foreach ($name in @('bin\ffmpeg.exe','bin\ffprobe.exe','LICENSE')) {

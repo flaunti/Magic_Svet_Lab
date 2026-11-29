@@ -9,7 +9,6 @@ import lab
 
 try:
     from PySide6.QtWidgets import QApplication
-    from PySide6.QtTest import QTest
     from desktop import MainWindow
 except ModuleNotFoundError as exc:
     if exc.name != "PySide6":
@@ -48,6 +47,23 @@ class DesktopUiTests(unittest.TestCase):
                 window.on_chat_done("")
                 self.assertIn("Ответ", window.transcript.toPlainText())
                 self.assertEqual(core.sessions(project)[-1]["messages"][-1]["text"], "**Ответ**")
+            window.close()
+
+    def test_update_offer_and_launch_are_blocked_during_operation(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(core, "data_dir", return_value=Path(temp) / "data"):
+            core.save_settings(dict(core.DEFAULT_SETTINGS, projects=str(Path(temp) / "projects"), check_updates=False))
+            window = MainWindow()
+            window.pending_update = {"tag": "v0.4.1"}
+            window.worker = object()
+            with patch.object(window, "handle_update") as offer, patch.object(window, "warning"), patch(
+                    "desktop.subprocess.Popen") as launch:
+                window.offer_pending()
+                window.install_update("fake")
+                offer.assert_not_called()
+                launch.assert_not_called()
+                window.worker = None
+                window.offer_pending()
+                offer.assert_called_once_with({"tag": "v0.4.1"})
             window.close()
 
 
