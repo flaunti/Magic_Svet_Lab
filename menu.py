@@ -18,7 +18,7 @@ def invoke(command, project=None):
 def main():
     PROJECTS.mkdir(exist_ok=True)
     while True:
-        print('\nMagic Svet Lab | 0.1.0\n1. Новый выпуск\n2. Тестовый выпуск\n3. Открыть выпуск\n4. Диагностика\n0. Выход')
+        print('\nMagic Svet Lab | 0.3.0\n1. Новый выпуск\n2. Тестовый выпуск\n3. Открыть выпуск\n4. Диагностика\n0. Выход')
         option = input('> ').strip()
         if option == '0': return
         if option == '4': invoke('doctor'); continue

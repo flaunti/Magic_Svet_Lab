@@ -1,15 +1,15 @@
 from __future__ import annotations
-import argparse, hashlib, json, math, os, shutil, subprocess, sys, tempfile
+import argparse, hashlib, json, math, os, shutil, subprocess, sys, tempfile, wave, array
 from pathlib import Path
 from fractions import Fraction
 
-VERSION = '0.1.0'
+VERSION = '0.3.0'
 DEFAULTS = dict(duration=1800, outro=15, width=1920, height=1080, fps=30,
                 transition=11, phase_cuts=[595,1190], candle_width=0.32,
                 candle_x=0.5, candle_y=0.8, zoom=1.11, peak=0.5,
                 blend='screen', glow=0.14, encoder='auto', nature_volume=0.28,
                 fire_volume=0.18, heartbeat_volume=0.18, protocol='01',
-                rune='', botanicals='', wb_article='')
+                rune='', botanicals='', wb_article='', heartbeat_auto=False)
 VIDEO_EXT={'.mp4','.mov','.mkv','.webm','.avi','.m4v'}
 AUDIO_EXT={'.wav','.mp3','.flac','.m4a','.aac','.ogg','.opus','.mp4'}
 
@@ -44,12 +44,21 @@ def find(folder,stem,exts,required=True):
     return matches[0] if matches else None
 
 
-def load(project):
-    project=project.resolve(); src=project/'input'; cfg=DEFAULTS|json.loads((project/'project.json').read_text(encoding='utf-8-sig'))
+def validate_config(cfg):
     w,h,f=cfg['width'],cfg['height'],cfg['fps']; main=cfg['duration']-cfg['outro']; a,b=cfg['phase_cuts']; t=cfg['transition']
     if not all(isinstance(i,int) and i>0 for i in (w,h,f)) or w%2 or h%2 or w*9!=h*16: raise ValueError('Expected even 16:9 dimensions and integer FPS')
     if not (0<t<a and a+t<b and b+t<main and cfg['outro']>0): raise ValueError('Invalid phase cuts or durations')
     if not (0<cfg['candle_width']<=1 and 0<=cfg['candle_x']<=1 and 0<=cfg['candle_y']<=1 and 0<cfg['peak']<1 and 1<=cfg['zoom']<=1.12 and cfg['blend'] in ('screen','lighten')): raise ValueError('Invalid composition settings')
+    for k in ('glow','nature_volume','fire_volume','heartbeat_volume'):
+        if not (0<=cfg[k]<=1): raise ValueError(f'Invalid {k}: expected 0..1')
+    if cfg['encoder'] not in ('auto','h264_nvenc','libx264'): raise ValueError('Invalid encoder')
+    if type(cfg.get('heartbeat_auto')) is not bool: raise ValueError('Invalid heartbeat_auto')
+    if not all(math.isfinite(float(cfg[k])) for k in ('duration','outro','transition','peak','zoom','candle_width','candle_x','candle_y')): raise ValueError('Invalid numeric configuration')
+
+
+def load(project):
+    project=project.resolve(); src=project/'input'; cfg=DEFAULTS|json.loads((project/'project.json').read_text(encoding='utf-8-sig'))
+    validate_config(cfg)
     files={k:find(src,k,VIDEO_EXT) for k in ['candle','bg_1','bg_2','bg_3']}
     files|={k:find(src,k,AUDIO_EXT,k.startswith('music')) for k in ['music_1','music_2','music_3','nature_1','nature_2','nature_3','fire','heartbeat']}
     files['logo_herb']=find(src,'logo_herb',{'.png'})
@@ -142,14 +151,42 @@ def preview(project,cfg,files,info):
             loop=temp/f'bg{i}.mp4';pingpong(files[f'bg_{i}'],loop,cfg); local=when-[0,a,b][i-1]; offset=local%duration(probe(loop)); ctime=min(info['candle']['duration']-1/f,when/main*info['candle']['duration']); ctime=max(0,ctime)
             graph=f'[0:v]{norm(w,h,f)},setpts=PTS-STARTPTS[bg];'+compose(cfg,info,'bg','1:v','2:v',str(zoom_at(cfg,when/main)))+'[v]'
             ff(['-stream_loop','-1','-ss',offset,'-i',loop,'-ss',ctime,'-i',files['candle'],'-loop','1','-framerate',f,'-i',glow,'-filter_complex',graph,'-map','[v]','-frames:v','1','-q:v','2',out/f'preview_{name}.jpg'])
+            ff(['-i',out/f'preview_{name}.jpg','-vf','scale=280:-1','-frames:v','1','-threads','1',out/f'preview_{name}.png'])
     write_json(out/'preview.json',{'fingerprint':fingerprint(cfg,files),'times':times})
     (out/'approved.json').unlink(missing_ok=True)
 
 
 def approve(project,cfg,files):
-    out=project/'output'; stamp=json.loads((out/'preview.json').read_text())
+    out=project/'output'; stamp=json.loads((out/'preview.json').read_text(encoding='utf-8'))
     if stamp['fingerprint']!=fingerprint(cfg,files) or not all((out/f'preview_{n}.jpg').is_file() for n in ('start','peak','end')): raise ValueError('Preview missing or stale; generate again')
     write_json(out/'approved.json',stamp)
+
+
+def synth_heartbeat(dest, seconds):
+    # Two softly damped low-frequency pulses per beat, gradually slowing 78 → 49 BPM.
+    rate=48000; sample_count=round(seconds*rate); pos=0; next_beat=0.0; beat=-10.0
+    # Precompute two thumps at 52 and 43 Hz, with no abrupt sample edges.
+    length=int(rate*.45); pulse=array.array('h')
+    for j in range(length):
+        t=j/rate
+        def thump(x,f,d): return math.sin(2*math.pi*f*x)*math.exp(-x/d)*min(1,x/.012) if x>=0 else 0
+        pulse.append(round(15000*(thump(t,52,.055)+.65*thump(t-.17,43,.045))))
+    with wave.open(str(dest),'wb') as w:
+        w.setparams((1,2,rate,0,'NONE','not compressed'))
+        while pos<sample_count:
+            end=min(sample_count,pos+rate); buf=array.array('h',[0])*(end-pos)
+            while next_beat<end:
+                beat=round(next_beat); bpm=78-29*min(1,beat/sample_count); next_beat+=rate*60/bpm
+                # Beat may extend across the current block; keep previous tails separately below.
+                for j in range(max(0,pos-beat),min(length,end-beat)):
+                    buf[beat+j-pos]=pulse[j]
+            # The prior beat can spill into the next block: recover using stored beat position.
+            if pos and prev_beat+length>pos:
+                for j in range(pos-prev_beat,min(length,end-prev_beat)):
+                    buf[prev_beat+j-pos]=pulse[j]
+            prev_beat=beat
+            if sys.byteorder!='little': buf.byteswap()
+            w.writeframesraw(buf.tobytes());pos=end
 
 
 def mix_audio(cfg,files,temp):
@@ -160,6 +197,9 @@ def mix_audio(cfg,files,temp):
         l=[layer(f'{prefix}_{i+1}',length,vol) for i,length in enumerate(lengths)]; p=prefix+'x'; q=prefix+'y';graph.extend([f'[{l[0]}][{l[1]}]acrossfade=d={t}:c1=tri:c2=tri[{p}]',f'[{p}][{l[2]}]acrossfade=d={t}:c1=tri:c2=tri[{q}]']);return q
     labels.append(phases('music',1))
     if files['nature_1']: labels.append(phases('nature',cfg['nature_volume']))
+    files=files.copy()
+    if cfg.get('heartbeat_auto') and not files['heartbeat']:
+        files['heartbeat']=temp/'heartbeat.wav'; synth_heartbeat(files['heartbeat'],main)
     for k in ('fire','heartbeat'):
         if files[k]: labels.append(layer(k,main,cfg[k+'_volume']))
     fade=min(6,main/5); graph.append(''.join(f'[{l}]' for l in labels)+f'amix=inputs={len(labels)}:normalize=0:duration=longest,afade=t=out:st={main-fade}:d={fade},apad,atrim=duration={total}[mix]')
@@ -171,7 +211,7 @@ def mix_audio(cfg,files,temp):
 
 def render(project,cfg,files,info):
     out=project/'output'; stamp=out/'approved.json'
-    if not stamp.exists() or json.loads(stamp.read_text())['fingerprint']!=fingerprint(cfg,files): raise ValueError('Approved current preview required')
+    if not stamp.exists() or json.loads(stamp.read_text(encoding='utf-8'))['fingerprint']!=fingerprint(cfg,files): raise ValueError('Approved current preview required')
     if (out/'final.mp4').exists(): raise ValueError('final.mp4 already exists; archive it before rendering again')
     free=shutil.disk_usage(project).free; estimate=cfg['duration']*(cfg['width']*cfg['height']*cfg['fps']*0.12/8+48000*16)*3
     if free<max(100_000_000,estimate): raise ValueError(f'Insufficient free disk space (conservative estimate: {estimate/1e9:.1f} GB)')

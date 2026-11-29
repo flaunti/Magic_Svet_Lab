@@ -6,3 +6,6 @@ projects/
 .env.*
 .claude/settings.local.json
 *.log
+.claude/settings.json.local
+*.dpapi
+*.secret
