@@ -240,6 +240,7 @@ def render(project,cfg,files,info):
 
 def init(project, demo=False):
     project=project.resolve();project.mkdir(parents=True,exist_ok=False);(project/'input').mkdir();cfg=DEFAULTS.copy()
+    cfg['candle_x']=0.35
     if demo: cfg.update(duration=18,outro=3,width=640,height=360,fps=24,phase_cuts=[5,10],transition=1,encoder='libx264')
     write_json(project/'project.json',cfg)
     if demo:

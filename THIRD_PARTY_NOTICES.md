@@ -11,3 +11,5 @@ Magic Svet Lab uses separately replaceable runtime libraries and programs.
 - FFmpeg 9.0.2 Windows Essentials build by Gyan Doshi — GPLv3. For the public installer it is downloaded separately, directly from the upstream publisher during installation, with a pinned SHA-256, into the private application runtime directory. It is not included in the GitHub release installer. Upstream binaries and license: https://github.com/GyanD/codexffmpeg/releases/tag/9.0.2. FFmpeg sources: https://github.com/FFmpeg/FFmpeg/commit/946fcce07b. FFmpeg is invoked as an independent command-line program, not linked into Magic Svet Lab.
 
 The included license files retain their original copyright and license text. These third-party projects are not authored by Magic Svet.
+
+The source workflow for Wildberries cards includes Noto Sans Runic under SIL OFL 1.1. See [the bundled font license](assets/noto-runic/OFL.txt) and [the upstream source](https://github.com/google/fonts/tree/8b0a1d0f5983c89bc2b93f1b5fb55f9e252744b5/ofl/notosansrunic).

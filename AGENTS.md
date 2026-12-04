@@ -12,4 +12,14 @@ Read `BRAND_SPEC.md` first. It is the original client brief; preserve it. The lo
 Use the engine instead of inventing arbitrary FFmpeg commands for routine jobs. Keep all original media intact. Never upload media, disclose credentials, change Windows security settings, delete unrelated files, or commit episode inputs/outputs without explicit user instruction. Do not enable global permission bypass. Run commands without administrator privileges unless a specific installation genuinely requires elevation.
 
 ## Current scope
-Version 0.3.0 supports the main three-phase protocol, optional synthesized 78→49 BPM heartbeat and a local desktop app. Claude Code is an optional remote agent configured through an authorized compatible gateway. Never read or transmit gateway credentials, never send original media to the gateway without explicit user consent, and never run a full render without explicit approval. Audio Code DNA visualization and Windows full-duration GPU validation remain to be implemented. Default timeline is a proposal, not a confirmed creative decision. Review screen blend with real footage; dark candle bodies can become transparent. Use the short synthetic demo for smoke tests only.
+The legacy engine supports the three-phase protocol and optional 78→49 BPM heartbeat. Desktop Edition 0.4.2 uses the same engine. Claude Code is optional. Never read or transmit gateway credentials, send original media to the gateway without explicit user consent, or run a full render without explicit approval. Use synthetic demos for smoke tests only.
+
+## Brand defaults and next work
+
+- For newly created episodes, place the 9:16 candle layer above the 16:9 background, with the candle's horizontal anchor at 35%. Existing projects retain their saved placement.
+- The advanced candle-video standard needs separate mattes for opaque wax and botanicals, moving flame and translucent light or smoke. Review dark details on a light background and stabilize the body contour over time without smoothing flame movement. `screen` suits emitted light. The legacy `screen` renderer still applies the mode to the entire source and needs real-footage checks before production.
+- A separate short-project mode should accept a single background and track. The three-phase mode currently requires three of each. Long Windows GPU validation is still pending.
+
+## Wildberries cards and covers
+
+Wildberries is the first production priority. See [WB_CARDS.md](WB_CARDS.md) for the local photo and cover workflow. Review the real product silhouette, wax relief, runes and petals, and the transition to the botanical DNA spiral before approving. The spiral should continue the body with a 15–20% overlap, a soft join, warm reflected light and a contact shadow aligned to the selected background. Use the supplied brand crest, name and formula. Never generatively redraw the candle. Keep these assets and generated media out of Git.

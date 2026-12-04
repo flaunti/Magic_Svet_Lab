@@ -31,6 +31,7 @@ class ProjectTests(unittest.TestCase):
         lab.init(self.project)
 
     def test_project_never_overwrites(self):
+        self.assertEqual(core.config(self.project)["candle_x"], 0.35)
         with self.assertRaises(FileExistsError):
             lab.init(self.project)
         for name in ("../other", "CON", "a:b", "a/b", "a\\b", "x."):

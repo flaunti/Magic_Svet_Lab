@@ -2,6 +2,8 @@
 
 Desktop Edition — приложение `desktop.py` на PySide6, использующее прежний локальный движок. Установщики публикуются только вручную в [GitHub Releases](https://github.com/flaunti/Magic_Svet_Lab/releases). Инструкция запуска, безопасности, сборки и выпуска: [DESKTOP.md](DESKTOP.md); результаты и ограничения проверки: [DESKTOP_TEST_REPORT.md](DESKTOP_TEST_REPORT.md).
 
+Локальная сборка карточек и видеообложек из оригинальных материалов описана в [WB_CARDS.md](WB_CARDS.md).
+
 Ниже — оригинальная инструкция Gateway Edition 0.3.0. Консольные команды, Tk Studio, Claude Code и DPAPI продолжают работать независимо от нового интерфейса; их файлы не изменены.
 
 ## Gateway Edition 0.3.0
