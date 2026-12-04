@@ -52,6 +52,20 @@ class ProjectTests(unittest.TestCase):
             core.import_sources(self.project, [(source, AUDIO, "bg_1")])
         self.assertEqual(target.read_bytes(), b"original")
 
+    def test_short_project_uses_only_background_and_track(self):
+        short = self.root / "short"
+        lab.init(short, short=True)
+        background, music = self.root / "фон.jpg", self.root / "песня.wav"
+        background.write_bytes(b"background")
+        music.write_bytes(b"music")
+        self.assertEqual(core.suggest_slots([{"path": background, "info": VIDEO},
+                                             {"path": music, "info": AUDIO}], "short"), ["bg_1", "music_1"])
+        self.assertEqual(core.import_sources(short, [(background, VIDEO, "bg_1"), (music, AUDIO, "music_1")]), 2)
+        _, config, files = lab.load(short)
+        self.assertEqual(set(files), {"bg_1", "music_1"})
+        self.assertEqual(lab.short_duration(config, {"music_1": {"duration": 5.13}}), 153 / 30)
+        self.assertEqual(core.project_stage(short), "analyze")
+
     def test_suggestions_and_collection(self):
         path = self.root / "фон 2.mp4"
         path.write_bytes(b"fake")

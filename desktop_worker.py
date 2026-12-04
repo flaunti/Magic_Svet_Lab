@@ -131,14 +131,18 @@ def main(action, argument):
             request = core.read_json(argument, {})
             path = updates.download(request, lambda value: event(progress=value, status="Загрузка обновления"))
             event(installer=str(path))
-    elif action in ("init", "demo"):
+    elif action in ("init", "init-short", "demo"):
         lab.ff = progress_ff(None)
-        lab.init(argument, action == "demo")
+        lab.init(argument, demo=action == "demo", short=action == "init-short", layers=action == "init")
     elif action in ("analyze", "preview", "render"):
         project, cfg, files = lab.load(argument)
         lab.ff = progress_ff(cfg["duration"])
         event(status="Локальный анализ", progress=-1)
         info = lab.analyze(project, cfg, files)
+        if cfg["profile"] == "short":
+            seconds = lab.short_duration(cfg, info)
+            event(status=f"Длительность ролика: {seconds:.2f} с")
+            lab.ff = progress_ff(seconds)
         if action == "preview":
             lab.preview(project, cfg, files, info)
         elif action == "render":

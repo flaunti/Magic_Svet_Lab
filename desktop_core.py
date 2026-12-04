@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 import gateway
 import lab
 
-VERSION = "0.4.3"
+VERSION = "0.4.4"
 BUILD = "1"
 UI_SCALES = (0, 85, 100, 115, 125, 150, 175, 200)
 FFMPEG_DISTRIBUTION = "ffmpeg-9.0.2-essentials_build"
@@ -27,13 +27,15 @@ DEFAULT_SETTINGS = {
     "ui_scale": 0,
 }
 SLOTS = {
-    "candle": "Свеча", "bg_1": "Фон · начало", "bg_2": "Фон · пик",
+    "candle": "Свеча", "candle_body": "Маска корпуса", "candle_flame": "Маска пламени",
+    "candle_glow": "Маска свечения и дыма", "bg_1": "Фон · начало", "bg_2": "Фон · пик",
     "bg_3": "Фон · финал", "music_1": "Музыка · начало",
     "music_2": "Музыка · пик", "music_3": "Музыка · финал",
     "nature_1": "Природа · начало", "nature_2": "Природа · пик",
     "nature_3": "Природа · финал", "fire": "Огонь",
     "heartbeat": "Пульс", "logo_herb": "Герб PNG",
 }
+SHORT_SLOTS = {"bg_1": "Фон", "music_1": "Трек"}
 EDITABLE = {
     "candle_width", "candle_x", "candle_y", "zoom", "peak", "glow",
     "blend", "nature_volume", "fire_volume", "heartbeat_volume", "heartbeat_auto",
@@ -214,7 +216,7 @@ def is_demo_project(project):
         return False
     try:
         value = config(project)
-        return (value["duration"], value["width"], value["height"], value["fps"]) == (18, 640, 360, 24)
+        return value["profile"] == "protocol" and (value["duration"], value["width"], value["height"], value["fps"]) == (18, 640, 360, 24)
     except (ValueError, OSError, KeyError, TypeError):
         return False
 
@@ -240,7 +242,7 @@ def proposed_config(project, changes):
 
 def collect_paths(paths, limit=500):
     result = {}
-    allowed = lab.VIDEO_EXT | lab.AUDIO_EXT | {".png"}
+    allowed = lab.VIDEO_EXT | lab.AUDIO_EXT | lab.IMAGE_EXT
     for raw in paths:
         root = Path(raw)
         candidates = root.rglob("*") if root.is_dir() else (root,)
@@ -254,17 +256,24 @@ def collect_paths(paths, limit=500):
     return list(result.values())
 
 
-def compatible(path, info, slot):
+def compatible(path, info, slot, profile="protocol"):
     streams = {stream.get("codec_type") for stream in info.get("streams", [])}
     suffix = Path(path).suffix.lower()
+    if profile == "short":
+        if slot == "bg_1":
+            return suffix in lab.VIDEO_EXT | lab.IMAGE_EXT and "video" in streams
+        return slot == "music_1" and suffix in lab.AUDIO_EXT and "audio" in streams
     if slot == "logo_herb":
         return suffix == ".png" and "video" in streams
-    if slot == "candle" or slot.startswith("bg_"):
+    if slot in ("candle_body", "candle_glow"):
+        return suffix in lab.VIDEO_EXT | {".png"} and "video" in streams
+    if slot in ("candle", "candle_flame") or slot.startswith("bg_"):
         return suffix in lab.VIDEO_EXT and "video" in streams
     return suffix in lab.AUDIO_EXT and "audio" in streams
 
 
-def suggest_slots(rows):
+def suggest_slots(rows, profile="protocol"):
+    slots = SHORT_SLOTS if profile == "short" else SLOTS
     used = set()
     result = []
     for row in rows:
@@ -280,10 +289,17 @@ def suggest_slots(rows):
                 match = re.fullmatch(prefix + r"_?([123])", normalized)
                 if match:
                     candidate = role + "_" + match[1]
-        slot = candidate if candidate in SLOTS and candidate not in used and compatible(path, info, candidate) else ""
+        slot = candidate if candidate in slots and candidate not in used and compatible(path, info, candidate, profile) else ""
         if slot:
             used.add(slot)
         result.append(slot)
+    if profile == "short":
+        for slot in slots:
+            candidates = [i for i, row in enumerate(rows) if not result[i]
+                          and compatible(row["path"], row.get("info", {}), slot, profile)]
+            if slot not in used and len(candidates) == 1:
+                result[candidates[0]] = slot
+        return result
     for slot, predicate in (
         ("logo_herb", lambda path, info: path.suffix.lower() == ".png"),
         ("candle", lambda path, info: any(
@@ -304,10 +320,11 @@ def suggest_slots(rows):
 
 def import_sources(project, assignments):
     folder = Path(project) / "input"
+    profile = config(project)["profile"]
     used, plan = set(), []
     for path, info, slot in assignments:
         path = Path(path)
-        if (slot not in SLOTS or slot in used or not compatible(path, info, slot)
+        if (slot not in SLOTS or slot in used or not compatible(path, info, slot, profile)
                 or any(p.stem.lower() == slot for p in folder.iterdir())):
             raise ValueError("Конфликт или несовместимый исходник: " + slot)
         used.add(slot)

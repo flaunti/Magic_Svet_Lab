@@ -360,6 +360,7 @@ class ConfigForm(QWidget):
         self.base = {}
         self.fields = {}
         form = QFormLayout(self)
+        self.form = form
         for key, label in (
             ("duration", "Хронометраж, с"), ("outro", "Финал, с"),
             ("width", "Ширина, px"), ("height", "Высота, px"), ("fps", "FPS"),
@@ -368,13 +369,16 @@ class ConfigForm(QWidget):
             ("candle_y", "Низ свечи Y, %"), ("peak", "Пик зума, % времени"),
             ("zoom", "Масштаб зума, %"), ("glow", "Рефлекс, %"),
             ("nature_volume", "Природа, %"), ("fire_volume", "Огонь, %"),
-            ("heartbeat_volume", "Пульс, %"), ("blend", "Наложение"),
+            ("heartbeat_volume", "Пульс, %"), ("candle_composite", "Композитинг свечи"), ("blend", "Наложение в прежнем режиме"),
             ("encoder", "Кодировщик"), ("heartbeat_auto", "Синтезировать пульс"),
         ):
-            if key in ("blend", "encoder"):
+            if key in ("blend", "encoder", "candle_composite"):
                 widget = QComboBox()
-                choices = (("Экран", "screen"), ("Осветление", "lighten")) if key == "blend" else (
-                    ("Автоматически", "auto"), ("Процессор (CPU)", "libx264"), ("Видеокарта NVIDIA", "h264_nvenc"))
+                choices = {
+                    "blend": (("Экран", "screen"), ("Осветление", "lighten")),
+                    "candle_composite": (("Раздельные маски", "layers"), ("Прежний режим", "legacy")),
+                    "encoder": (("Автоматически", "auto"), ("Процессор (CPU)", "libx264"), ("Видеокарта NVIDIA", "h264_nvenc")),
+                }[key]
                 for title, value in choices:
                     widget.addItem(title, value)
             elif key == "heartbeat_auto":
@@ -397,8 +401,11 @@ class ConfigForm(QWidget):
         self.setEnabled(bool(value))
         if not value:
             return
+        short = value["profile"] == "short"
+        self.fields["duration"].setSpecialValueText("По длине трека" if short else "")
         values = dict(value, cut1=value["phase_cuts"][0], cut2=value["phase_cuts"][1])
         for key, widget in self.fields.items():
+            self.form.setRowVisible(widget, not short or key in {"duration", "width", "height", "fps", "encoder"})
             item = values[key]
             if isinstance(widget, QComboBox):
                 widget.setCurrentIndex(widget.findData(item))
@@ -646,6 +653,7 @@ class MainWindow(QMainWindow):
         left = QVBoxLayout(sidebar)
         left.addWidget(section("ПРОЕКТЫ"))
         left.addWidget(button("+  Новый проект", lambda: self.new_project(False), True))
+        left.addWidget(button("+  1 фон + 1 трек", lambda: self.new_project(False, short=True)))
         left.addWidget(button("Тестовый выпуск · 18 с", lambda: self.new_project(True)))
         left.addWidget(button("Открыть существующий…", self.open_project))
         self.project_list = QListWidget()
@@ -903,9 +911,15 @@ class MainWindow(QMainWindow):
         stage = getattr(self, "stage", "welcome")
         demo = core.is_demo_project(self.project)
         prefix = "Тестовый выпуск · " if demo else ""
+        config = self.configuration.base
+        source_hint = "Назначьте роли: свеча, три фона, три трека и герб."
+        if config.get("profile") == "short":
+            source_hint = "Добавьте одно фото или видео фона и один трек."
+        elif config.get("candle_composite") == "layers":
+            source_hint += " Для раздельного композитинга добавьте маски корпуса и пламени."
         steps = {
             "welcome": ("Начните с проекта", "Создайте проект или запустите тест на 18 секунд.", "Создать тестовый выпуск"),
-            "sources": ("1. Добавьте исходники", "Назначьте роли: свеча, три фона, три музыкальные дорожки, герб.", "Импортировать" if self.rows else "Добавить файлы"),
+            "sources": ("1. Добавьте исходники", source_hint, "Импортировать" if self.rows else "Добавить файлы"),
             "analyze": (prefix + "1. Анализ" if demo else "2. Анализ", "Тест готов. Чат не нужен." if demo else "Проверьте видео и звук.", "Анализировать"),
             "preview": (prefix + "2. Контрольные кадры" if demo else "3. Контрольные кадры", "Проверьте три кадра справа." if demo else "Согласуйте план и создайте кадры.", "Создать три кадра"),
             "render": (prefix + "3. Рендер" if demo else "4. Рендер", "Проверьте начало, пик и финал.", "Утвердить и собрать видео"),
@@ -1027,7 +1041,7 @@ class MainWindow(QMainWindow):
                 return
             self.refresh_projects(Path(path).resolve())
 
-    def new_project(self, demo):
+    def new_project(self, demo, short=False):
         if not self.require_idle(False):
             return
         default = ""
@@ -1036,7 +1050,8 @@ class MainWindow(QMainWindow):
             while (Path(self.settings["projects"]) / f"test-{index:02d}").exists():
                 index += 1
             default = f"test-{index:02d}"
-        name, okay = QInputDialog.getText(self, "Тестовый выпуск" if demo else "Новый проект",
+        title = "Короткий проект · 1 фон + 1 трек" if short else "Тестовый выпуск" if demo else "Новый проект"
+        name, okay = QInputDialog.getText(self, title,
                                           "Название теста:" if demo else "Название проекта:", text=default)
         if okay:
             try:
@@ -1044,7 +1059,7 @@ class MainWindow(QMainWindow):
                 if path.exists():
                     raise FileExistsError("Проект уже существует; данные не перезаписаны.")
                 self.new_path = path
-                self.start_worker("demo" if demo else "init", path)
+                self.start_worker("demo" if demo else "init-short" if short else "init", path)
             except Exception as exc:
                 self.warning(exc)
 
@@ -1167,7 +1182,8 @@ class MainWindow(QMainWindow):
             self.start_request("inspect", {"paths": paths})
 
     def render_sources(self):
-        from desktop_core import SLOTS
+        profile = core.config(self.project)["profile"] if self.project else "protocol"
+        slots = core.SHORT_SLOTS if profile == "short" else core.SLOTS
         self.table.setRowCount(0)
         if not self.rows:
             paths = sorted(p for p in (self.project / "input").iterdir() if p.is_file()) if self.project else []
@@ -1192,11 +1208,11 @@ class MainWindow(QMainWindow):
                         details += f" · {stream['width']}×{stream['height']}"
                 self.table.setItem(index, 0, QTableWidgetItem(path.name))
                 self.table.setItem(index, 1, QTableWidgetItem(details))
-                self.table.setItem(index, 2, QTableWidgetItem(SLOTS.get(slot, "Не назначен")))
+                self.table.setItem(index, 2, QTableWidgetItem(slots.get(slot, "Не назначен")))
             return
         self.source_note.setText("Проверьте назначения новых файлов перед копированием в проект.")
         self.table.setRowCount(len(self.rows))
-        suggested = core.suggest_slots(self.rows)
+        suggested = core.suggest_slots(self.rows, profile)
         for index, row in enumerate(self.rows):
             path = Path(row["path"])
             info = row.get("info", {})
@@ -1211,8 +1227,8 @@ class MainWindow(QMainWindow):
             self.table.setItem(index, 1, QTableWidgetItem(details))
             combo = QComboBox()
             combo.addItem("Не импортировать", "")
-            for slot, title in SLOTS.items():
-                if core.compatible(path, info, slot):
+            for slot, title in slots.items():
+                if core.compatible(path, info, slot, profile):
                     combo.addItem(title, slot)
             combo.setCurrentIndex(max(0, combo.findData(suggested[index])))
             self.table.setCellWidget(index, 2, combo)
@@ -1289,12 +1305,15 @@ class MainWindow(QMainWindow):
             return
         description = ("В тестовом выпуске используются готовые параметры. Создать три кадра?" if core.is_demo_project(self.project)
                        else "План, тайминги и положение свечи согласованы? Создать три контрольных кадра?")
+        if self.configuration.base.get("profile") == "short":
+            description = "Создать три контрольных кадра с выбранным фоном?"
         if QMessageBox.question(self, "Создание контрольных кадров", description) == QMessageBox.StandardButton.Yes:
             self.start_worker("preview", self.project)
 
     def show_frames(self):
         current = bool(self.project and core.preview_current(self.project))
-        self.preview_status.setText("Кадры актуальны. Проверьте посадку свечи и пламя."
+        ready = "Кадры актуальны. Проверьте фон." if self.configuration.base.get("profile") == "short" else "Кадры актуальны. Проверьте посадку свечи и пламя."
+        self.preview_status.setText(ready
                                     if current else "Нет актуальных кадров. После изменения параметров или исходников создайте новые.")
         for label, name in zip(self.images, ("start", "peak", "end")):
             path = self.project / "output" / f"preview_{name}.jpg" if self.project else None
@@ -1436,7 +1455,7 @@ class MainWindow(QMainWindow):
             self.warning(message)
             return
         self.progress.setValue(100)
-        if action in ("init", "demo"):
+        if action in ("init", "init-short", "demo"):
             self.refresh_projects(self.new_path)
         elif action == "inspect":
             prior = {row["path"]: row for row in self.rows}

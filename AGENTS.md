@@ -14,11 +14,11 @@ Use the engine instead of inventing arbitrary FFmpeg commands for routine jobs. 
 ## Current scope
 The legacy engine supports the three-phase protocol and optional 78→49 BPM heartbeat. Desktop Edition uses the same engine. Claude Code is optional. Never read or transmit gateway credentials, send original media to the gateway without explicit user consent, or run a full render without explicit approval. Use synthetic demos for smoke tests only.
 
-## Brand defaults and next work
+## Brand defaults
 
 - For newly created episodes, place the 9:16 candle layer above the 16:9 background, with the candle's horizontal anchor at 35%. Existing projects retain their saved placement.
-- The advanced candle-video standard needs separate mattes for opaque wax and botanicals, moving flame and translucent light or smoke. Review dark details on a light background and stabilize the body contour over time without smoothing flame movement. `screen` suits emitted light. The legacy `screen` renderer still applies the mode to the entire source and needs real-footage checks before production.
-- A separate short-project mode should accept a single background and track. The three-phase mode currently requires three of each. Long Windows GPU validation is still pending.
+- Supply aligned candle-body and flame mattes for the separate-layer compositor. Review dark wax and botanicals on a light background, silhouette edges and the movement of flame and smoke. Body mattes are stabilized over three source frames. `screen` applies to the emission layer in this mode.
+- Short projects use one background and one track. Three-phase projects use three of each. Long Windows GPU validation is still pending.
 
 ## Wildberries cards and covers
 
