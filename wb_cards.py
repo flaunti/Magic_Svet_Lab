@@ -301,8 +301,10 @@ def preview(card):
     print(f"Фотокарточка и три кадра для проверки: {card.output}")
 
 
-def approve(card):
+def approve(card, expected_stamp=None):
     stamp = checked_stamp(card)
+    if expected_stamp is not None and stamp != expected_stamp:
+        raise ValueError("Предпросмотр изменился. Откройте свежие кадры и утвердите их заново.")
     with tempfile.TemporaryDirectory(dir=card.output) as directory:
         candidate = Path(directory) / "approved.json"
         lab.write_json(candidate, stamp)
@@ -339,11 +341,11 @@ def render(card):
     print(f"Готовы card.jpg и cover.mp4: {delivery}")
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description="Magic Svet Lab · Карточки Wildberries")
     parser.add_argument("command", choices=("mask", "preview", "approve", "render"))
     parser.add_argument("projects", metavar="ПАПКА", nargs="+", type=Path)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     failed = False
     for project in args.projects:
         try:

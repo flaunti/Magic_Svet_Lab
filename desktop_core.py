@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 import gateway
 import lab
 
-VERSION = "0.4.2"
+VERSION = "0.4.3"
 BUILD = "1"
 UI_SCALES = (0, 85, 100, 115, 125, 150, 175, 200)
 FFMPEG_DISTRIBUTION = "ffmpeg-9.0.2-essentials_build"

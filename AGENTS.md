@@ -12,7 +12,7 @@ Read `BRAND_SPEC.md` first. It is the original client brief; preserve it. The lo
 Use the engine instead of inventing arbitrary FFmpeg commands for routine jobs. Keep all original media intact. Never upload media, disclose credentials, change Windows security settings, delete unrelated files, or commit episode inputs/outputs without explicit user instruction. Do not enable global permission bypass. Run commands without administrator privileges unless a specific installation genuinely requires elevation.
 
 ## Current scope
-The legacy engine supports the three-phase protocol and optional 78→49 BPM heartbeat. Desktop Edition 0.4.2 uses the same engine. Claude Code is optional. Never read or transmit gateway credentials, send original media to the gateway without explicit user consent, or run a full render without explicit approval. Use synthetic demos for smoke tests only.
+The legacy engine supports the three-phase protocol and optional 78→49 BPM heartbeat. Desktop Edition uses the same engine. Claude Code is optional. Never read or transmit gateway credentials, send original media to the gateway without explicit user consent, or run a full render without explicit approval. Use synthetic demos for smoke tests only.
 
 ## Brand defaults and next work
 

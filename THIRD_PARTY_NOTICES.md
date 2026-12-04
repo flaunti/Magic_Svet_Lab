@@ -12,4 +12,4 @@ Magic Svet Lab uses separately replaceable runtime libraries and programs.
 
 The included license files retain their original copyright and license text. These third-party projects are not authored by Magic Svet.
 
-The source workflow for Wildberries cards includes Noto Sans Runic under SIL OFL 1.1. See [the bundled font license](assets/noto-runic/OFL.txt) and [the upstream source](https://github.com/google/fonts/tree/8b0a1d0f5983c89bc2b93f1b5fb55f9e252744b5/ofl/notosansrunic).
+The Wildberries workflow uses Pillow under the MIT-CMU License and Noto Sans Runic under SIL OFL 1.1. See the [Pillow project](https://github.com/python-pillow/Pillow), [the bundled font license](assets/noto-runic/OFL.txt) and [the font source](https://github.com/google/fonts/tree/8b0a1d0f5983c89bc2b93f1b5fb55f9e252744b5/ofl/notosansrunic).

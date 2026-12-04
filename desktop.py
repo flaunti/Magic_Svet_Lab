@@ -12,6 +12,14 @@ from pathlib import Path
 
 import desktop_core as core
 
+if len(sys.argv) > 1 and sys.argv[1] == "--wb-cards":
+    import wb_cards
+
+    bundled = core.bundled_ffmpeg_directory()
+    if bundled:
+        os.environ["PATH"] = str(bundled) + os.pathsep + os.environ.get("PATH", "")
+    sys.exit(wb_cards.main(sys.argv[2:]))
+
 if len(sys.argv) > 1 and sys.argv[1] == "--console-engine":
     import lab
     bundled = core.bundled_ffmpeg_directory()
@@ -423,6 +431,160 @@ def app_icon():
     return QIcon(str(core.runtime_path() / "assets" / "magic_svet_lab.ico"))
 
 
+class WildberriesDialog(QDialog):
+    def __init__(self, studio):
+        super().__init__(studio)
+        from wb_cards import PREVIEWS
+
+        self.studio = studio
+        self.setWindowTitle("Карточки Wildberries")
+        self.preview_names = PREVIEWS
+        self.project = None
+        self.stamp = None
+        self.delivery_ready = False
+        layout = QVBoxLayout(self)
+        toolbar = QHBoxLayout()
+        self.choose_button = button("Открыть card.json…", self.choose)
+        self.template_button = button("Создать шаблон…", self.create_template)
+        toolbar.addWidget(self.choose_button)
+        toolbar.addWidget(self.template_button)
+        toolbar.addWidget(button("Инструкция", self.open_instructions))
+        layout.addLayout(toolbar)
+        self.status = QLabel("Откройте файл карточки или создайте шаблон для своих материалов.")
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.tabs = QTabWidget()
+        self.images = []
+        for title in ("Фото", "Начало", "Середина", "Конец"):
+            frame = QLabel("Нет предпросмотра")
+            frame.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            frame.setMinimumSize(250, 330)
+            self.tabs.addTab(frame, title)
+            self.images.append(frame)
+        layout.addWidget(self.tabs)
+        actions = QHBoxLayout()
+        self.preview_button = button("Предпросмотр", self.start_preview)
+        self.render_button = button("Утвердить и собрать", self.start_render, True)
+        self.stop_button = button("Остановить", studio.cancel_worker)
+        actions.addWidget(self.preview_button)
+        actions.addWidget(self.render_button)
+        actions.addWidget(self.stop_button)
+        layout.addLayout(actions)
+        links = QHBoxLayout()
+        self.full_button = button("Открыть кадр", self.open_frame)
+        self.delivery_button = button("Папка результата", lambda: studio.open_folder(self.project / "output" / "delivery"))
+        self.close_button = button("Закрыть", self.reject)
+        links.addWidget(self.full_button)
+        links.addWidget(self.delivery_button)
+        links.addStretch()
+        links.addWidget(self.close_button)
+        layout.addLayout(links)
+        self.set_busy(False)
+
+    def set_busy(self, busy):
+        self.choose_button.setEnabled(not busy)
+        self.template_button.setEnabled(not busy)
+        self.preview_button.setEnabled(not busy and self.project is not None)
+        self.render_button.setEnabled(not busy and self.stamp is not None and not self.delivery_ready)
+        self.stop_button.setEnabled(busy)
+        self.full_button.setEnabled(not busy and self.stamp is not None)
+        self.delivery_button.setEnabled(not busy and self.delivery_ready)
+        self.close_button.setEnabled(not busy)
+
+    def choose(self):
+        name, _ = QFileDialog.getOpenFileName(self, "Открыть карточку Wildberries",
+                                             self.studio.settings["projects"], "Карточка (card.json)")
+        if name:
+            path = Path(name)
+            if path.name.casefold() != "card.json":
+                self.studio.warning("Выберите файл card.json.")
+                return
+            self.set_project(path.parent)
+
+    def set_project(self, project):
+        self.project = project
+        self.stamp = None
+        self.delivery_ready = (project / "output" / "delivery").is_dir()
+        for frame in self.images:
+            frame.setText("Нет предпросмотра")
+        self.status.setText(str(project))
+        self.set_busy(False)
+
+    def create_template(self):
+        folder = QFileDialog.getExistingDirectory(self, "Папка карточки Wildberries", self.studio.settings["projects"])
+        if not folder:
+            return
+        path = Path(folder) / "card.json"
+        config = {"title": "Название артефакта", "formula": "Руническая формула", "candle": "candle.jpg",
+                  "candle_mask": "candle-mask.png", "background": "background.jpg", "logo": "logo_herb.png",
+                  "spiral": "dna_spiral.png", "spiral_video": "dna_spiral.mp4", "spiral_video_mask": "dna_spiral_mask.mp4"}
+        try:
+            with path.open("x", encoding="utf-8") as stream:
+                json.dump(config, stream, ensure_ascii=False, indent=2)
+        except FileExistsError:
+            self.studio.warning("В этой папке уже есть card.json. Откройте его кнопкой «Открыть card.json».")
+            return
+        except OSError as exc:
+            self.studio.warning(str(exc))
+            return
+        self.set_project(path.parent)
+        self.status.setText("Шаблон создан. Заполните его в текстовом редакторе и добавьте исходники в папку.")
+        self.studio.open_folder(path.parent)
+
+    def open_instructions(self):
+        path = core.runtime_path() / "docs" / "WB_CARDS.md"
+        if not path.is_file():
+            path = core.runtime_path() / "WB_CARDS.md"
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Инструкция по карточкам Wildberries")
+        layout = QVBoxLayout(dialog)
+        content = QTextBrowser()
+        content.setOpenExternalLinks(True)
+        try:
+            content.setMarkdown(path.read_text(encoding="utf-8"))
+        except OSError as exc:
+            self.studio.warning(str(exc))
+            return
+        layout.addWidget(content)
+        layout.addWidget(button("Закрыть", dialog.accept))
+        dialog.resize(720, 600)
+        dialog.exec()
+
+    def open_frame(self):
+        self.studio.open_folder(self.project / "output" / self.preview_names[self.tabs.currentIndex()])
+
+    def start_preview(self):
+        self.set_project(self.project)
+        self.studio.start_request("wb-preview", {"project": str(self.project)})
+        self.set_busy(True)
+
+    def start_render(self):
+        if QMessageBox.question(self, "Утвердить карточку Wildberries?",
+                                "Вы проверили фото и три кадра? Собрать JPG и MP4?") != QMessageBox.StandardButton.Yes:
+            return
+        self.studio.start_request("wb-render", {"project": str(self.project), "stamp": self.stamp})
+        self.set_busy(True)
+
+    def complete(self, action, data):
+        if action == "wb-preview":
+            self.stamp = data.get("stamp")
+            for frame, name in zip(self.images, self.preview_names):
+                pixmap = QPixmap(str(self.project / "output" / name))
+                frame.setPixmap(pixmap.scaled(260, 345, Qt.AspectRatioMode.KeepAspectRatio,
+                                              Qt.TransformationMode.SmoothTransformation))
+            self.tabs.setCurrentIndex(0)
+            self.status.setText("Фото и три кадра готовы. Просмотрите их перед сборкой.")
+        else:
+            self.delivery_ready = True
+            self.status.setText("Фотокарточка и видеообложка готовы.")
+        self.set_busy(False)
+
+    def reject(self):
+        if not self.studio.worker:
+            super().reject()
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -443,6 +605,7 @@ class MainWindow(QMainWindow):
         self.update_info = None
         self.check_process = None
         self.pending_update = None
+        self.wb_dialog = None
         self.chat = ChatClient(self)
         self.chat.text.connect(self.on_chat_text)
         self.chat.proposal.connect(self.on_proposal)
@@ -470,6 +633,7 @@ class MainWindow(QMainWindow):
         brand.setObjectName("brand")
         top.addWidget(brand)
         top.addStretch()
+        top.addWidget(button("Карточки WB", self.show_wb))
         top.addWidget(button("Настройки", self.show_settings))
         top.addWidget(button("О программе", self.about))
         outer.addLayout(top)
@@ -1229,6 +1393,8 @@ class MainWindow(QMainWindow):
             self.worker_data.update(value)
             if "status" in value:
                 self.task_status.setText(value["status"])
+                if self.wb_dialog and self.worker_action.startswith("wb-"):
+                    self.wb_dialog.status.setText(value["status"])
             if "progress" in value:
                 progress = value["progress"]
                 self.progress.setRange(0, 0 if progress < 0 else 100)
@@ -1252,14 +1418,21 @@ class MainWindow(QMainWindow):
         self.progress.setRange(0, 100)
         self.refresh_controls()
         action, data = self.worker_action, self.worker_data
+        wb_dialog = self.wb_dialog if action.startswith("wb-") else None
+        if wb_dialog:
+            wb_dialog.set_busy(False)
         if self.cancelled:
             self.task_status.setText("Операция отменена. Исходники не изменены.")
+            if wb_dialog:
+                wb_dialog.status.setText(self.task_status.text())
             self.progress.setValue(0)
             return
         if code or status != QProcess.ExitStatus.NormalExit:
             self.progress.setValue(0)
             message = data.get("error", "Операция завершилась с ошибкой.")
             self.task_status.setText(str(message)[:250])
+            if wb_dialog:
+                wb_dialog.status.setText(self.task_status.text())
             self.warning(message)
             return
         self.progress.setValue(100)
@@ -1288,6 +1461,8 @@ class MainWindow(QMainWindow):
                 self.start_request("export", {"project": str(self.project), "root": self.settings["results"]})
         elif action == "update-download":
             self.install_update(data.get("installer"))
+        elif wb_dialog:
+            wb_dialog.complete(action, data)
         self.refresh_controls()
 
     def cancel_worker(self):
@@ -1307,6 +1482,16 @@ class MainWindow(QMainWindow):
             self.settings = dialog.value
             self.apply_interface_scale(self.settings["ui_scale"])
             self.refresh_projects(self.project)
+
+    def show_wb(self):
+        if not self.require_idle(False):
+            return
+        self.wb_dialog = WildberriesDialog(self)
+        try:
+            self.wb_dialog.exec()
+        finally:
+            self.wb_dialog.deleteLater()
+            self.wb_dialog = None
 
     def about(self):
         dialog = QDialog(self)

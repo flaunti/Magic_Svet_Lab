@@ -111,6 +111,18 @@ def main(action, argument):
     elif action == "export":
         request = core.read_json(argument, {})
         event(status="Результаты: " + str(core.export_results(request["project"], request["root"])))
+    elif action in ("wb-preview", "wb-render"):
+        import wb_cards as wb
+
+        request = core.read_json(argument, {})
+        card = wb.Card(Path(request["project"]))
+        lab.ff = progress_ff(None)
+        if action == "wb-preview":
+            wb.preview(card)
+            event(stamp=wb.checked_stamp(card))
+        else:
+            wb.approve(card, request["stamp"])
+            wb.render(card)
     elif action in ("update-check", "update-download"):
         import desktop_updates as updates
         if action == "update-check":
