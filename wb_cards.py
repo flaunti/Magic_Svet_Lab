@@ -11,14 +11,14 @@ import sys
 import tempfile
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
+from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 import lab
 
 
 SIZE = (1080, 1440)
 FPS = 30
-REVISION = 1
+REVISION = 2
 PREVIEWS = ("card-preview.jpg", "cover-start.jpg", "cover-middle.jpg", "cover-end.jpg")
 RESAMPLE = Image.Resampling.LANCZOS
 RUNES_FONT = Path(__file__).resolve().parent / "assets" / "noto-runic" / "NotoSansRunic-Regular.ttf"
@@ -43,15 +43,21 @@ class Card:
         self.video = self.asset("spiral_video")
         self.video_mask = self.asset("spiral_video_mask", optional=True)
         fonts = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
-        self.title_font = self.asset("title_font", default=str(fonts / "georgia.ttf"))
-        formula_font = RUNES_FONT if any("\u16a0" <= char <= "\u16ff" for char in self.formula) else self.title_font
-        self.formula_font = self.asset("formula_font", default=str(formula_font))
+        self.fallback_font = fonts / "georgia.ttf"
+        self.title_font = self.font("title_font", self.fallback_font)
+        self.formula_font = self.font("formula_font", self.title_font)
         self.overlap = self.number("overlap", 0.18, 0.15, 0.20)
         self.body_width = self.number("body_width", 0.30, 0.1, 0.6)
         self.root_width = self.number("spiral_root_width", 0.65, 0.15, 1)
         self.shadow_offset = self.number("shadow_offset", 0.025, -0.15, 0.15)
         self.reflection = self.number("reflection", 0.10, 0, 0.25)
-        self.text_color = self.label("text_color", "#e4c38d")
+        self.text_color = ImageColor.getcolor(self.label("text_color", "#e4c38d"), "RGBA")
+        self.letter_spacing = self.number("letter_spacing", 0, -2, 22)
+        self.shadow_blur = self.number("text_shadow_blur", 4, 0, 18)
+        self.shadow_color = ImageColor.getcolor(self.label("text_shadow_color", "#00000090"), "RGBA")
+        backdrop = self.config.get("text_backdrop_color")
+        self.backdrop = ImageColor.getcolor(self.label("text_backdrop_color"), "RGBA") if backdrop is not None else None
+        self.sharpen = self.number("sharpen", 0.28, 0, 0.8)
         self.output = self.project / "output"
         if self.output.is_symlink() or any(path.is_relative_to(self.output.resolve()) for path in self.assets()):
             raise ValueError("Папка output предназначена для сборки. Храните исходники в другой папке.")
@@ -63,9 +69,19 @@ class Card:
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"Укажите файл «{key}» в card.json.")
         path = (self.project / value).resolve()
+        if optional and not path.is_file():
+            return None
         if not path.is_file():
             raise ValueError(f"Файл «{key}» не найден: {path}")
         return path
+
+    def font(self, key, default):
+        value = self.label(key, str(default))
+        for root in (self.project, self.project / "Assets" / "Fonts", Path(__file__).parent / "Assets" / "Fonts"):
+            path = (root / value).resolve()
+            if path.is_file() and path.suffix.lower() in (".ttf", ".otf", ".ttc"):
+                return path
+        raise ValueError(f"Шрифт «{value}» не найден. Добавьте TTF, OTF или TTC в Assets/Fonts.")
 
     def label(self, key, default=None):
         value = self.config.get(key, default)
@@ -81,7 +97,7 @@ class Card:
 
     def assets(self):
         assets = [self.spec, self.candle, self.mask, self.background, self.logo, self.spiral,
-                  self.video, self.video_mask, self.title_font, self.formula_font]
+                  self.video, self.video_mask, self.title_font, self.formula_font, self.fallback_font, RUNES_FONT]
         return [path for path in assets if path is not None]
 
     def fingerprint(self):
@@ -111,13 +127,20 @@ def transparent_image(path):
     return image
 
 
+def automatic_cutout(image):
+    if image.getchannel("A").getextrema() == (255, 255):
+        from auto_mattes import photo_alpha
+        import numpy as np
+        image.putalpha(Image.fromarray(photo_alpha(np.asarray(image.convert("RGB")))))
+    if not image.getbbox(alpha_only=True):
+        raise ValueError("Фото свечи полностью прозрачное.")
+    return image
+
+
 def candle_layer(card):
-    if card.mask is None:
-        image = transparent_image(card.candle)
-        if image.getchannel("A").getextrema() != (0, 255):
-            raise ValueError("Фото свечи должно содержать прозрачный фон и непрозрачный корпус.")
-        return image
     image = read_image(card.candle, "RGBA")
+    if card.mask is None:
+        return automatic_cutout(image)
     mask = read_image(card.mask, "L")
     if mask.size != image.size or mask.getextrema() != (0, 255):
         raise ValueError("Маска свечи должна совпадать с фото по размеру и содержать прозрачный фон и непрозрачный корпус.")
@@ -131,12 +154,7 @@ def make_mask(project):
     target = project / "candle-mask.png"
     if target.exists():
         raise ValueError("candle-mask.png уже существует. Сохраните правки перед повторной сегментацией.")
-    try:
-        from rembg import new_session, remove
-    except ImportError as exc:
-        raise ValueError('Для команды mask установите rembg[cpu].') from exc
-    image = read_image(source, "RGB")
-    mask = remove(image, session=new_session("u2net", providers=["CPUExecutionProvider"]), only_mask=True)
+    mask = automatic_cutout(read_image(source, "RGBA")).getchannel("A")
     with tempfile.TemporaryDirectory(dir=project) as temp:
         candidate = Path(temp) / target.name
         mask.save(candidate, "PNG")
@@ -145,17 +163,54 @@ def make_mask(project):
     print(f"Маска: {target}. Проверьте контур и укажите candle_mask в card.json.")
 
 
-def add_text(draw, text, font_path, y, max_size, color):
-    font = ImageFont.truetype(str(font_path), max_size)
-    missing = bytes(font.getmask("\U0010ffff"))
-    if any(bytes(font.getmask(char)) == missing for char in set(text) if not char.isspace()):
-        raise ValueError(f"Шрифт {font_path.name} не содержит всех символов надписи «{text}». Выберите другой шрифт.")
+def styled_text(canvas, card, text, primary, y, max_size):
+    fonts = tuple(dict.fromkeys((primary, card.fallback_font, RUNES_FONT)))
     for size in range(max_size, 23, -2):
-        font = ImageFont.truetype(str(font_path), size)
-        if draw.textlength(text, font=font) <= SIZE[0] * 0.87:
-            draw.text((SIZE[0] // 2, y), text, font=font, fill=color, anchor="mm")
-            return
-    raise ValueError("Надпись слишком длинная для карточки.")
+        loaded = [ImageFont.truetype(str(path), size) for path in fonts]
+        missing = [bytes(font.getmask("\U0010ffff")) for font in loaded]
+        glyphs = []
+        cursor = 0.0
+        for char in text:
+            font = next((font for font, empty in zip(loaded, missing)
+                         if char.isspace() or bytes(font.getmask(char)) != empty), None)
+            if font is None:
+                raise ValueError(f"Для символа «{char}» нужен шрифт с этой буквой.")
+            glyphs.append((char, font, cursor))
+            cursor += font.getlength(char) + card.letter_spacing
+        text_width = cursor - card.letter_spacing
+        if text_width <= SIZE[0] * 0.87:
+            break
+    else:
+        raise ValueError("Надпись слишком длинная для карточки.")
+    left = (SIZE[0] - text_width) / 2
+    baseline = y + size * 0.36
+    layer = Image.new("RGBA", canvas.size)
+    draw = ImageDraw.Draw(layer)
+    if card.backdrop:
+        draw.rounded_rectangle((left - 22, y - size * 0.66, left + text_width + 22, y + size * 0.66),
+                               radius=14, fill=card.backdrop)
+    canvas.alpha_composite(layer)
+    if card.shadow_color[3]:
+        shadow = Image.new("RGBA", canvas.size)
+        draw = ImageDraw.Draw(shadow)
+        for char, font, x in glyphs:
+            draw.text((left + x + 1, baseline + 2), char, font=font, fill=card.shadow_color, anchor="ls")
+        canvas.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(card.shadow_blur)))
+    draw = ImageDraw.Draw(canvas)
+    for char, font, x in glyphs:
+        draw.text((left + x, baseline), char, font=font, fill=card.text_color, anchor="ls")
+
+
+def spiral_image(path):
+    image = read_image(path, "RGBA")
+    if image.getchannel("A").getextrema() == (255, 255):
+        rgb = image.convert("RGB")
+        red, green, blue = rgb.split()
+        bright = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+        image.putalpha(bright.point(lambda v: max(0, min(255, round((v - 9) * 255 / 54)))))
+    if not image.getbbox(alpha_only=True):
+        raise ValueError("Слой спирали пуст.")
+    return image
 
 
 def scene(card):
@@ -170,7 +225,7 @@ def scene(card):
     overlap = max(1, round(ch * card.overlap))
     cx, cy = (w - cw) // 2, round(h * 0.88) - ch
 
-    sprite = transparent_image(card.spiral)
+    sprite = spiral_image(card.spiral)
     sw = min(round(cw * 1.10 / card.root_width), round(w * 0.94))
     sh = round(sw * sprite.height / sprite.width)
     sx, sy = (w - sw) // 2, cy + overlap - sh
@@ -181,16 +236,10 @@ def scene(card):
     ramp = Image.linear_gradient("L").resize((1, overlap), Image.Resampling.BILINEAR)
     fade = Image.new("L", candle.size, 255)
     fade.paste(ramp.resize((cw, overlap)), (0, 0))
-    matte = candle.getchannel("A")
-    if card.reflection:
-        falloff = ramp.point(lambda value: round((255 - value) * card.reflection))
-        reflection = Image.new("L", candle.size)
-        reflection.paste(falloff.resize((cw, overlap)), (0, 0))
-        candle = Image.composite(ImageChops.screen(candle.convert("RGB"), Image.new("RGB", candle.size, "#ffb25d")),
-                                 candle.convert("RGB"), reflection).convert("RGBA")
-    candle.putalpha(ImageChops.multiply(matte, fade))
-
     background = ImageOps.fit(read_image(card.background, "RGB"), SIZE, RESAMPLE).convert("RGBA")
+    from visual_fx import integrate
+    candle = integrate(candle, background.crop((cx, cy, cx+cw, cy+ch)), sprite, overlap, card.reflection, card.sharpen)
+    candle.putalpha(ImageChops.multiply(candle.getchannel("A"), fade))
     shadow = Image.new("L", SIZE)
     center = w // 2 + round(w * card.shadow_offset)
     base = cy + ch
@@ -203,9 +252,8 @@ def scene(card):
     logo = transparent_image(card.logo)
     logo.thumbnail((round(w * 0.16), round(h * 0.085)), RESAMPLE)
     background.alpha_composite(logo, ((w - logo.width) // 2, round(h * 0.044)))
-    draw = ImageDraw.Draw(background)
-    add_text(draw, card.title, card.title_font, round(h * 0.161), 62, card.text_color)
-    add_text(draw, card.formula, card.formula_font, round(h * 0.206), 36, card.text_color)
+    styled_text(background, card, card.title, card.title_font, round(h * 0.161), 62)
+    styled_text(background, card, card.formula, card.formula_font, round(h * 0.206), 36)
 
     return background, sprite, (sx, sy, sw, sh)
 
@@ -231,6 +279,7 @@ def video_info(card, sprite):
     if width * sprite.height != height * sprite.width:
         raise ValueError("Видео и PNG спирали должны иметь одинаковые пропорции и расположение основания.")
     decoder = []
+    key_black = False
     if card.video_mask is not None:
         mask, mask_length = video_stream(card.video_mask)
         if (width, height) != (mask["width"], mask["height"]) or not math.isfinite(mask_length) or abs(length - mask_length) > 1 / FPS:
@@ -238,23 +287,27 @@ def video_info(card, sprite):
     elif stream.get("tags", {}).get("alpha_mode") == "1" and stream.get("codec_name") in {"vp8", "vp9"}:
         decoder = ["-c:v", "libvpx-vp9" if stream["codec_name"] == "vp9" else "libvpx"]
     elif not stream.get("pix_fmt", "").startswith(("rgba", "argb", "bgra", "abgr", "yuva", "gbrap")):
-        raise ValueError("У видео спирали нет альфа-канала. Укажите spiral_video_mask для обычного MP4.")
-    return decoder, length
+        key_black = True
+    return decoder, length, key_black
 
 
-def compose_video(card, base, geometry, decoder, length, target, time=None):
+def compose_video(card, base, geometry, decoder, length, key_black, target, time=None):
     x, y, w, h = geometry
     seek = ["-ss", str(time)] if time is not None else []
     inputs = ["-loop", "1", "-framerate", str(FPS), "-i", base,
               "-protocol_whitelist", "file", *seek, *decoder, "-i", card.video]
     norm = f"fps={FPS},scale={w}:{h}:flags=lanczos"
     if card.video_mask is None:
-        graph = f"[1:v:0]{norm},format=rgba[spiral]"
+        key = ",colorkey=0x000000:0.065:0.18" if key_black else ""
+        graph = f"[1:v:0]{norm},format=rgba{key}[spiral]"
     else:
         inputs += ["-protocol_whitelist", "file", *seek, "-i", card.video_mask]
         graph = (f"[1:v:0]{norm},format=rgb24[fg];[2:v:0]{norm},format=gray[alpha];"
                  "[fg][alpha]alphamerge=shortest=1[spiral]")
-    graph += f";[0:v][spiral]overlay=x={x}:y={y}:shortest=1:format=rgb[card]"
+    graph += (f";[spiral]split[sharp][bloom];[bloom]premultiply=inplace=1,format=gbrp,"
+              f"pad={SIZE[0]}:{SIZE[1]}:{x}:{y}:black,gblur=sigma=12[spill];"
+              "[0:v]format=gbrp[base];[base][spill]blend=all_mode=screen:all_opacity=0.15:shortest=1[lit];"
+              f"[lit][sharp]overlay=x={x}:y={y}:shortest=1:format=rgb[card]")
     output = ["-frames:v", "1", "-q:v", "2", "-threads", "1"] if time is not None else [
         *lab.enc_args("libx264"), "-pix_fmt", "yuv420p", "-t", str(length), "-movflags", "+faststart"]
     lab.ff(["-loglevel", "error", *inputs, "-filter_complex", graph, "-map", "[card]", "-an", *output, target])
@@ -286,12 +339,12 @@ def preview(card):
         temp = Path(directory)
         fingerprint = card.fingerprint()
         base, sprite, geometry = scene(card)
-        decoder, length = video_info(card, sprite)
+        decoder, length, key_black = video_info(card, sprite)
         base.save(temp / "base.png")
         still, *covers = [temp / name for name in PREVIEWS]
         save_card(base, sprite, geometry, still)
         for target, time in zip(covers, (0, length / 2, length - 2 / FPS)):
-            compose_video(card, temp / "base.png", geometry, decoder, length, target, time)
+            compose_video(card, temp / "base.png", geometry, decoder, length, key_black, target, time)
         if card.fingerprint() != fingerprint:
             raise ValueError("Исходники изменились во время сборки превью.")
         lab.write_json(temp / "preview.json", [fingerprint, [sha256(temp / name) for name in PREVIEWS]])
@@ -324,11 +377,11 @@ def render(card):
         pair = temp / "delivery"
         pair.mkdir()
         base, sprite, geometry = scene(card)
-        decoder, length = video_info(card, sprite)
+        decoder, length, key_black = video_info(card, sprite)
         base.save(temp / "base.png")
         save_card(base, sprite, geometry, pair / "card.jpg")
         video = pair / "cover.mp4"
-        compose_video(card, temp / "base.png", geometry, decoder, length, video)
+        compose_video(card, temp / "base.png", geometry, decoder, length, key_black, video)
         info = lab.probe(video)
         stream = info["streams"][0]
         if (stream.get("codec_name") != "h264" or (stream["width"], stream["height"]) != SIZE

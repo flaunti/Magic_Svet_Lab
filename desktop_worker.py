@@ -143,6 +143,10 @@ def main(action, argument):
             seconds = lab.short_duration(cfg, info)
             event(status=f"Длительность ролика: {seconds:.2f} с")
             lab.ff = progress_ff(seconds)
+        if action in ("preview", "render") and lab.automatic_masks(cfg, files):
+            event(status="Автоматическое выделение корпуса, пламени и свечения…", progress=-1)
+        elif action in ("preview", "render") and cfg["profile"] == "short" and cfg["dna_pulse"]:
+            event(status="Анализ баса и подготовка спирали…", progress=-1)
         if action == "preview":
             lab.preview(project, cfg, files, info)
         elif action == "render":

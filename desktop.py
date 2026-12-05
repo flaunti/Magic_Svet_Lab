@@ -370,18 +370,18 @@ class ConfigForm(QWidget):
             ("zoom", "Масштаб зума, %"), ("glow", "Рефлекс, %"),
             ("nature_volume", "Природа, %"), ("fire_volume", "Огонь, %"),
             ("heartbeat_volume", "Пульс, %"), ("candle_composite", "Композитинг свечи"), ("blend", "Наложение в прежнем режиме"),
-            ("encoder", "Кодировщик"), ("heartbeat_auto", "Синтезировать пульс"),
+            ("encoder", "Кодировщик"), ("heartbeat_auto", "Синтезировать пульс"), ("dna_pulse", "Пульсация спирали по басу"),
         ):
             if key in ("blend", "encoder", "candle_composite"):
                 widget = QComboBox()
                 choices = {
                     "blend": (("Экран", "screen"), ("Осветление", "lighten")),
-                    "candle_composite": (("Раздельные маски", "layers"), ("Прежний режим", "legacy")),
+                    "candle_composite": (("Автоматические маски", "auto"), ("Маски из старого проекта", "layers"), ("Прежний режим", "legacy")),
                     "encoder": (("Автоматически", "auto"), ("Процессор (CPU)", "libx264"), ("Видеокарта NVIDIA", "h264_nvenc")),
                 }[key]
                 for title, value in choices:
                     widget.addItem(title, value)
-            elif key == "heartbeat_auto":
+            elif key in ("heartbeat_auto", "dna_pulse"):
                 widget = CheckBox()
             elif key in ("width", "height", "fps"):
                 widget = QSpinBox()
@@ -405,7 +405,8 @@ class ConfigForm(QWidget):
         self.fields["duration"].setSpecialValueText("По длине трека" if short else "")
         values = dict(value, cut1=value["phase_cuts"][0], cut2=value["phase_cuts"][1])
         for key, widget in self.fields.items():
-            self.form.setRowVisible(widget, not short or key in {"duration", "width", "height", "fps", "encoder"})
+            self.form.setRowVisible(widget, (key in {"duration", "width", "height", "fps", "encoder", "dna_pulse"})
+                                    if short else key != "dna_pulse")
             item = values[key]
             if isinstance(widget, QComboBox):
                 widget.setCurrentIndex(widget.findData(item))
@@ -524,8 +525,8 @@ class WildberriesDialog(QDialog):
             return
         path = Path(folder) / "card.json"
         config = {"title": "Название артефакта", "formula": "Руническая формула", "candle": "candle.jpg",
-                  "candle_mask": "candle-mask.png", "background": "background.jpg", "logo": "logo_herb.png",
-                  "spiral": "dna_spiral.png", "spiral_video": "dna_spiral.mp4", "spiral_video_mask": "dna_spiral_mask.mp4"}
+                  "background": "background.jpg", "logo": "logo_herb.png",
+                  "spiral": "dna_spiral.png", "spiral_video": "dna_spiral.mp4"}
         try:
             with path.open("x", encoding="utf-8") as stream:
                 json.dump(config, stream, ensure_ascii=False, indent=2)
@@ -915,8 +916,8 @@ class MainWindow(QMainWindow):
         source_hint = "Назначьте роли: свеча, три фона, три трека и герб."
         if config.get("profile") == "short":
             source_hint = "Добавьте одно фото или видео фона и один трек."
-        elif config.get("candle_composite") == "layers":
-            source_hint += " Для раздельного композитинга добавьте маски корпуса и пламени."
+        elif config.get("candle_composite") in ("auto", "layers"):
+            source_hint += " Приложение выделит свечу и пламя при предпросмотре."
         steps = {
             "welcome": ("Начните с проекта", "Создайте проект или запустите тест на 18 секунд.", "Создать тестовый выпуск"),
             "sources": ("1. Добавьте исходники", source_hint, "Импортировать" if self.rows else "Добавить файлы"),
@@ -1182,7 +1183,8 @@ class MainWindow(QMainWindow):
             self.start_request("inspect", {"paths": paths})
 
     def render_sources(self):
-        profile = core.config(self.project)["profile"] if self.project else "protocol"
+        active = core.config(self.project) if self.project else {"profile": "protocol", "candle_composite": "legacy"}
+        profile = active["profile"]
         slots = core.SHORT_SLOTS if profile == "short" else core.SLOTS
         self.table.setRowCount(0)
         if not self.rows:
@@ -1228,6 +1230,8 @@ class MainWindow(QMainWindow):
             combo = QComboBox()
             combo.addItem("Не импортировать", "")
             for slot, title in slots.items():
+                if active["candle_composite"] == "auto" and slot.startswith("candle_"):
+                    continue
                 if core.compatible(path, info, slot, profile):
                     combo.addItem(title, slot)
             combo.setCurrentIndex(max(0, combo.findData(suggested[index])))

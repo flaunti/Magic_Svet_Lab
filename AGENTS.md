@@ -17,7 +17,7 @@ The legacy engine supports the three-phase protocol and optional 78→49 BPM hea
 ## Brand defaults
 
 - For newly created episodes, place the 9:16 candle layer above the 16:9 background, with the candle's horizontal anchor at 35%. Existing projects retain their saved placement.
-- Supply aligned candle-body and flame mattes for the separate-layer compositor. Review dark wax and botanicals on a light background, silhouette edges and the movement of flame and smoke. Body mattes are stabilized over three source frames. `screen` applies to the emission layer in this mode.
+- Generate the candle body, flame and emission mattes locally when previewing the original video. Review dark wax and botanicals on a light background, silhouette edges and the movement of flame and smoke. Body mattes are stabilized over three source frames. `screen` applies to the emission layer in this mode.
 - Short projects use one background and one track. Three-phase projects use three of each. Long Windows GPU validation is still pending.
 
 ## Wildberries cards and covers

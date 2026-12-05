@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 import gateway
 import lab
 
-VERSION = "0.4.4"
+VERSION = "0.4.5"
 BUILD = "1"
 UI_SCALES = (0, 85, 100, 115, 125, 150, 175, 200)
 FFMPEG_DISTRIBUTION = "ffmpeg-9.0.2-essentials_build"
@@ -35,7 +35,7 @@ SLOTS = {
     "nature_3": "Природа · финал", "fire": "Огонь",
     "heartbeat": "Пульс", "logo_herb": "Герб PNG",
 }
-SHORT_SLOTS = {"bg_1": "Фон", "music_1": "Трек"}
+SHORT_SLOTS = {"bg_1": "Фон", "music_1": "Трек", "dna_spiral": "Спираль ДНК (необязательно)"}
 EDITABLE = {
     "candle_width", "candle_x", "candle_y", "zoom", "peak", "glow",
     "blend", "nature_volume", "fire_volume", "heartbeat_volume", "heartbeat_auto",
@@ -260,7 +260,7 @@ def compatible(path, info, slot, profile="protocol"):
     streams = {stream.get("codec_type") for stream in info.get("streams", [])}
     suffix = Path(path).suffix.lower()
     if profile == "short":
-        if slot == "bg_1":
+        if slot in ("bg_1", "dna_spiral"):
             return suffix in lab.VIDEO_EXT | lab.IMAGE_EXT and "video" in streams
         return slot == "music_1" and suffix in lab.AUDIO_EXT and "audio" in streams
     if slot == "logo_herb":
@@ -294,7 +294,7 @@ def suggest_slots(rows, profile="protocol"):
             used.add(slot)
         result.append(slot)
     if profile == "short":
-        for slot in slots:
+        for slot in ("bg_1", "music_1"):
             candidates = [i for i, row in enumerate(rows) if not result[i]
                           and compatible(row["path"], row.get("info", {}), slot, profile)]
             if slot not in used and len(candidates) == 1:
@@ -324,7 +324,7 @@ def import_sources(project, assignments):
     used, plan = set(), []
     for path, info, slot in assignments:
         path = Path(path)
-        if (slot not in SLOTS or slot in used or not compatible(path, info, slot, profile)
+        if (slot not in (SHORT_SLOTS if profile == 'short' else SLOTS) or slot in used or not compatible(path, info, slot, profile)
                 or any(p.stem.lower() == slot for p in folder.iterdir())):
             raise ValueError("Конфликт или несовместимый исходник: " + slot)
         used.add(slot)

@@ -5,14 +5,14 @@ from fractions import Fraction
 
 import candle_layers
 
-VERSION = '0.3.0'
+VERSION = '0.4.5'
 DEFAULTS = dict(duration=1800, outro=15, width=1920, height=1080, fps=30,
                 transition=11, phase_cuts=[595,1190], candle_width=0.32,
                 candle_x=0.5, candle_y=0.8, zoom=1.11, peak=0.5,
                 blend='screen', glow=0.14, encoder='auto', nature_volume=0.28,
                 fire_volume=0.18, heartbeat_volume=0.18, protocol='01',
                 rune='', botanicals='', wb_article='', heartbeat_auto=False,
-                profile='protocol', candle_composite='legacy')
+                profile='protocol', candle_composite='legacy', dna_pulse=False)
 VIDEO_EXT={'.mp4','.mov','.mkv','.webm','.avi','.m4v'}
 AUDIO_EXT={'.wav','.mp3','.flac','.m4a','.aac','.ogg','.opus','.mp4'}
 IMAGE_EXT={'.png','.jpg','.jpeg','.webp'}
@@ -50,11 +50,13 @@ def find(folder,stem,exts,required=True):
 
 def validate_config(cfg):
     profile=cfg.get('profile','protocol')
-    if profile not in ('protocol','short') or cfg.get('candle_composite','legacy') not in ('legacy','layers'):
+    if profile not in ('protocol','short') or cfg.get('candle_composite','legacy') not in ('legacy','layers','auto'):
         raise ValueError('Неизвестный режим проекта или композитинга.')
     w,h,f=cfg['width'],cfg['height'],cfg['fps']; main=cfg['duration']-cfg['outro']; a,b=cfg['phase_cuts']; t=cfg['transition']
     if not all(isinstance(i,int) and i>0 for i in (w,h,f)) or w%2 or h%2 or w*9!=h*16: raise ValueError('Expected even 16:9 dimensions and integer FPS')
     if cfg['encoder'] not in ('auto','h264_nvenc','libx264'): raise ValueError('Invalid encoder')
+    if type(cfg.get('dna_pulse',False)) is not bool:
+        raise ValueError('Некорректная настройка пульсации спирали.')
     if profile=='short':
         if not math.isfinite(cfg['duration']) or cfg['duration']<0 or cfg['outro']!=0:
             raise ValueError('Для короткого проекта задайте длительность от 0 и финал 0 с.')
@@ -71,14 +73,22 @@ def load(project):
     project=project.resolve(); src=project/'input'; cfg=DEFAULTS|json.loads((project/'project.json').read_text(encoding='utf-8-sig'))
     validate_config(cfg)
     if cfg['profile']=='short':
-        return project,cfg,{'bg_1':find(src,'bg_1',VIDEO_EXT|IMAGE_EXT), 'music_1':find(src,'music_1',AUDIO_EXT)}
+        files={'bg_1':find(src,'bg_1',VIDEO_EXT|IMAGE_EXT), 'music_1':find(src,'music_1',AUDIO_EXT)}
+        spiral=find(src,'dna_spiral',VIDEO_EXT|IMAGE_EXT,False)
+        if spiral:
+            files['dna_spiral']=spiral
+        elif cfg['dna_pulse']:
+            raise ValueError('Добавьте PNG или видео спирали для пульсации.')
+        return project,cfg,files
     files={k:find(src,k,VIDEO_EXT) for k in ['candle','bg_1','bg_2','bg_3']}
     files|={k:find(src,k,AUDIO_EXT,k.startswith('music')) for k in ['music_1','music_2','music_3','nature_1','nature_2','nature_3','fire','heartbeat']}
     files['logo_herb']=find(src,'logo_herb',{'.png'})
     if cfg['candle_composite']=='layers':
-        files['candle_body']=find(src,'candle_body',VIDEO_EXT|{'.png'})
-        files['candle_flame']=find(src,'candle_flame',VIDEO_EXT)
-        files['candle_glow']=find(src,'candle_glow',VIDEO_EXT|{'.png'},False)
+        body=find(src,'candle_body',VIDEO_EXT|{'.png'},False)
+        flame=find(src,'candle_flame',VIDEO_EXT,False)
+        if body and flame:
+            files.update(candle_body=body,candle_flame=flame,
+                         candle_glow=find(src,'candle_glow',VIDEO_EXT|{'.png'},False))
     for group in [('nature_1','nature_2','nature_3')]:
         if any(files[k] for k in group) and not all(files[k] for k in group): raise ValueError('Provide all 3 nature tracks or none')
     return project,cfg,files
@@ -86,10 +96,17 @@ def load(project):
 
 def fingerprint(cfg,files):
     settings=cfg.copy()
+    if settings.get('dna_pulse') is False:
+        settings.pop('dna_pulse',None)
     if settings.get('profile')=='protocol' and settings.get('candle_composite')=='legacy':
         settings.pop('profile',None)
         settings.pop('candle_composite',None)
-    obj={'config':settings,'version':VERSION,'files':{k:[str(p.name),p.stat().st_size,p.stat().st_mtime_ns] for k,p in files.items() if p}}
+    obj={'config':settings,'version':'0.3.0','files':{k:[str(p.name),p.stat().st_size,p.stat().st_mtime_ns] for k,p in files.items() if p}}
+    if automatic_masks(cfg,files):
+        from auto_mattes import REVISION, MODEL_SHA256
+        obj['automatic_mattes']=[REVISION,MODEL_SHA256]
+    elif files.get('candle_body'):
+        obj['lighting']=1
     return hashlib.sha256(json.dumps(obj,sort_keys=True).encode()).hexdigest()
 
 
@@ -97,14 +114,14 @@ def analyze(project,cfg,files):
     result={}
     for k,p in files.items():
         if p is None: continue
-        info=probe(p); kind='video' if k.startswith('bg_') or k in ('candle','logo_herb',*candle_layers.ROLES) else 'audio'
+        info=probe(p); kind='video' if k.startswith('bg_') or k in ('candle','logo_herb','dna_spiral',*candle_layers.ROLES) else 'audio'
         stream=next((s for s in info['streams'] if s['codec_type']==kind),None)
         if stream is None: raise ValueError(f'{p.name}: no {kind} stream')
         result[k]={'file':p.name,'duration':None if p.suffix.lower() in IMAGE_EXT else duration(info),'stream':stream}
         if kind=='audio':
             stats=ff(['-i',p,'-vn','-af','ebur128=peak=true','-f','null','-'],True).stderr
             result[k]['loudness_summary']=stats.rsplit('Summary:',1)[-1].strip()
-    if cfg.get('candle_composite')=='layers' and cfg.get('profile')!='short':
+    if files.get('candle_body'):
         candle_layers.validate(result)
     out=project/'output';out.mkdir(exist_ok=True);write_json(out/'analysis.json',result)
     return result
@@ -167,11 +184,26 @@ def pingpong(src,dest,cfg):
     ff(['-i',src,'-filter_complex',graph,'-map','[v]','-an','-c:v','libx264','-threads','4','-preset','ultrafast','-crf','17',dest])
 
 
+def automatic_masks(cfg, files):
+    return cfg.get('profile') != 'short' and cfg.get('candle_composite') in ('auto', 'layers') and not files.get('candle_body')
+
+
+def resolve_masks(project, cfg, files, info):
+    if not automatic_masks(cfg, files):
+        return files, info
+    from auto_mattes import video_mattes
+    generated = video_mattes(files['candle'], info['candle'], project / 'output' / '.automatic-mattes')
+    media = {role: {'duration': duration(probe(path))} for role, path in generated.items()}
+    return files | generated, info | media
+
+
 def preview(project,cfg,files,info):
     if cfg.get('profile')=='short':
         return preview_short(project,cfg,files,info)
     out=project/'output'; (out/'approved.json').unlink(missing_ok=True); (out/'preview.json').unlink(missing_ok=True); main=cfg['duration']-cfg['outro']; a,b=cfg['phase_cuts']; t=cfg['transition']; f=cfg['fps']; w,h=cfg['width'],cfg['height'];
     times=[min(a/2,main*.05),(a+t+b)/2,(b+t+main)/2]
+    stamp=fingerprint(cfg,files)
+    files,info=resolve_masks(project,cfg,files,info)
     with tempfile.TemporaryDirectory(dir=project) as temp:
         temp=Path(temp); glow=temp/'glow.ppm';glow_image(glow,cfg,info)
         for i,(name,when) in enumerate(zip(('start','peak','end'),times),1):
@@ -182,7 +214,7 @@ def preview(project,cfg,files,info):
             graph=f'[0:v]{norm(w,h,f)},setpts=PTS-STARTPTS[bg];'+compose(cfg,info,'bg','1:v','2:v',str(zoom_at(cfg,when/main)),masks=labels,preroll=preroll)+'[v]'
             ff(['-stream_loop','-1','-ss',offset,'-i',loop,'-ss',seek,'-i',files['candle'],'-loop','1','-framerate',f,'-i',glow,*masks,'-filter_complex',graph,'-map','[v]','-frames:v','1','-q:v','2',out/f'preview_{name}.jpg'])
             ff(['-i',out/f'preview_{name}.jpg','-vf','scale=280:-1','-frames:v','1','-threads','1',out/f'preview_{name}.png'])
-    write_json(out/'preview.json',{'fingerprint':fingerprint(cfg,files),'times':times})
+    write_json(out/'preview.json',{'fingerprint':stamp,'times':times})
     (out/'approved.json').unlink(missing_ok=True)
 
 
@@ -201,6 +233,18 @@ def short_background(path, info, fps, time=0):
     return ['-stream_loop','-1','-ss',time % info['duration'],'-i',path]
 
 
+def short_spiral(cfg, files, info):
+    if not files.get('dna_spiral'):
+        return None
+    from spiral_pulse import Spiral, track_envelope
+    envelope=track_envelope(files['music_1']) if cfg['dna_pulse'] else None
+    return Spiral(files['dna_spiral'],info['dna_spiral'],(cfg['width'],cfg['height']),cfg['fps'],envelope)
+
+
+def short_graph(w,h,fps):
+    return f'[0:v]{norm(w,h,fps)}[back];[back][1:v]overlay=(W-w)/2:(H-h)/2:shortest=1:format=auto,format=yuv420p[v]'
+
+
 def preview_short(project, cfg, files, info):
     out = project / 'output'
     (out/'approved.json').unlink(missing_ok=True)
@@ -208,11 +252,19 @@ def preview_short(project, cfg, files, info):
     seconds = short_duration(cfg, info)
     w, h, fps = (cfg[key] for key in ('width','height','fps'))
     times = [max(0, min(seconds - 1/fps, seconds * part)) for part in (0.05, 0.5, 0.95)]
-    for name, when in zip(('start','peak','end'), times):
-        source = short_background(files['bg_1'], info['bg_1'], fps, when)
-        frame = out / f'preview_{name}.jpg'
-        ff([*source,'-vf',norm(w,h,fps),'-an','-frames:v','1','-q:v','2',frame])
-        ff(['-i',frame,'-vf','scale=280:-1','-frames:v','1','-threads','1',out/f'preview_{name}.png'])
+    spiral=short_spiral(cfg,files,info)
+    with tempfile.TemporaryDirectory(dir=project) as directory:
+        layer=Path(directory)/'spiral.png'
+        for name, when in zip(('start','peak','end'), times):
+            source = short_background(files['bg_1'], info['bg_1'], fps, when)
+            frame = out / f'preview_{name}.jpg'
+            if spiral:
+                spiral.preview(layer,when)
+                filters=['-loop','1','-framerate',fps,'-i',layer,'-filter_complex',short_graph(w,h,fps),'-map','[v]']
+            else:
+                filters=['-vf',norm(w,h,fps)]
+            ff([*source,*filters,'-an','-frames:v','1','-q:v','2',frame])
+            ff(['-i',frame,'-vf','scale=280:-1','-frames:v','1','-threads','1',out/f'preview_{name}.png'])
     write_json(out/'preview.json',{'fingerprint':fingerprint(cfg,files),'times':times})
 
 
@@ -293,7 +345,15 @@ def render_short(project, cfg, files, info, enc):
         audio = mix_audio(cfg,files,temp)
         video = temp / 'final.mp4'
         background = short_background(files['bg_1'],info['bg_1'],fps)
-        ff([*background,'-i',audio,'-map','0:v:0','-map','1:a:0','-vf',norm(w,h,fps),
+        spiral=short_spiral(cfg,files,info)
+        if spiral:
+            layer=temp/'spiral.mov'
+            spiral.animation(layer,cfg['duration'])
+            background+=['-i',layer]
+            filters=['-filter_complex',short_graph(w,h,fps),'-map','[v]','-map','2:a:0']
+        else:
+            filters=['-map','0:v:0','-map','1:a:0','-vf',norm(w,h,fps)]
+        ff([*background,'-i',audio,*filters,
             *enc_args(enc),'-pix_fmt','yuv420p','-c:a','aac','-b:a','320k','-ar','48000',
             '-t',cfg['duration'],'-movflags','+faststart',video])
         verify_and_save(out,cfg,video,audio,enc)
@@ -311,6 +371,7 @@ def render(project,cfg,files,info):
     w,h,f=cfg['width'],cfg['height'],cfg['fps'];main=cfg['duration']-cfg['outro'];a,b=cfg['phase_cuts'];t=cfg['transition'];lengths=[a+t,b-a+t,main-b];enc=encoder(cfg['encoder']);print('Encoder:',enc,flush=True)
     if cfg.get('profile')=='short':
         return render_short(project,cfg,files,info,enc)
+    files,info=resolve_masks(project,cfg,files,info)
     with tempfile.TemporaryDirectory(dir=project) as tmp:
         temp=Path(tmp); glow=temp/'glow.ppm'; glow_image(glow,cfg,info); loops=[]
         for i in range(1,4):
@@ -334,7 +395,7 @@ def init(project, demo=False, short=False, layers=False):
     if short:
         cfg.update(profile='short',duration=0,outro=0)
     elif layers and not demo:
-        cfg['candle_composite']='layers'
+        cfg['candle_composite']='auto'
     if demo: cfg.update(duration=18,outro=3,width=640,height=360,fps=24,phase_cuts=[5,10],transition=1,encoder='libx264')
     write_json(project/'project.json',cfg)
     if demo:

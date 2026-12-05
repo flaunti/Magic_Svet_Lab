@@ -13,3 +13,5 @@ Magic Svet Lab uses separately replaceable runtime libraries and programs.
 The included license files retain their original copyright and license text. These third-party projects are not authored by Magic Svet.
 
 The Wildberries workflow uses Pillow under the MIT-CMU License and Noto Sans Runic under SIL OFL 1.1. See the [Pillow project](https://github.com/python-pillow/Pillow), [the bundled font license](assets/noto-runic/OFL.txt) and [the font source](https://github.com/google/fonts/tree/8b0a1d0f5983c89bc2b93f1b5fb55f9e252744b5/ofl/notosansrunic).
+
+Automatic mattes use [OpenCV](https://github.com/opencv/opencv) and the [U²-NetP model](https://github.com/xuebinqin/U-2-Net), both Apache-2.0. The ONNX model is the unmodified artifact [distributed by rembg](https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx) with SHA-256 `309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8`. The [model license](assets/u2netp/LICENSE.txt) is included in the repository and app. The pulse workflow uses [Librosa](https://github.com/librosa/librosa) under the ISC license. The distributions' dependency notices are included in the runtime.

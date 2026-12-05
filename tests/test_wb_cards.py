@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 try:
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image, ImageFont
 except ModuleNotFoundError as exc:
     if exc.name != "PIL":
         raise
@@ -40,7 +40,11 @@ class WildberriesCardTests(unittest.TestCase):
         missing = bytes(font.getmask("\U0010ffff"))
         for rune in "ᛋᛟᛒ":
             self.assertNotEqual(bytes(font.getmask(rune)), missing)
-        wb.add_text(ImageDraw.Draw(Image.new("RGB", wb.SIZE)), "ᛋ ᛟ ᛒ", wb.RUNES_FONT, 200, 36, "#e4c38d")
+        canvas = Image.new("RGBA", wb.SIZE)
+        card = SimpleNamespace(fallback_font=wb.RUNES_FONT, letter_spacing=3, backdrop=None,
+                               shadow_color=(0, 0, 0, 0), text_color=(228, 195, 141, 255))
+        wb.styled_text(canvas, card, "ᛋ ᛟ ᛒ", wb.RUNES_FONT, 200, 36)
+        self.assertIsNotNone(canvas.getbbox())
 
     def test_preview_approval_checks_inputs_and_artifacts(self):
         project = SimpleNamespace(output=self.root, fingerprint=lambda: [wb.REVISION, ["fixture"]])

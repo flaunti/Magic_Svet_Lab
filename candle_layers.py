@@ -64,6 +64,9 @@ def graph(candle, labels, frame, placement, fps, retime, preroll, illuminated):
         f"[{body}]{scale},format=gray,tmedian=radius=1,{timing},"
         "lut=y='if(gte(val,160),255,if(lte(val,24),0,(val-24)*255/136))'[bodymask]",
         f"[{flame}]{scale},format=gray,{timing}[flamemask]",
+        f"[{illuminated}]split[scene][lightref];[lightref]crop={cw}:{ch}:{x}:{y},"
+        f"gblur=sigma={max(4, cw / 28):.3f},split[relight][wrapscene]",
+        "[bodyrgb][relight]blend=all_mode=softlight:all_opacity=0.28:shortest=1[shadedwax]",
     ]
     if glow:
         parts.append(f"[{glow}]{scale},format=gray,tmedian=radius=1,{timing}[lightmask]")
@@ -72,10 +75,14 @@ def graph(candle, labels, frame, placement, fps, retime, preroll, illuminated):
         parts.append("[bodymask]split[bodyalpha][lightguard];[lightguard]negate[lightmask]")
         body_alpha = "bodyalpha"
     parts.extend((
+        f"[{body_alpha}]split=3[bodyfill][edgeraw][edgeinside]",
+        "[edgeinside]erosion,erosion[eroded]",
+        "[edgeraw][eroded]blend=all_expr='max(A-B,0)',gblur=sigma=1.5,lut=y='val*0.48'[wrapalpha]",
+        "[shadedwax][wrapscene][wrapalpha]maskedmerge[wrappedwax]",
         f"color=c=black:s={cw}x{ch}:r={fps},format=gbrp[lightblack]",
         f"[lightblack][lightrgb][lightmask]maskedmerge,pad={w}:{h}:{x}:{y}:black[light]",
-        f"[{illuminated}][light]blend=all_mode=screen:shortest=1[emission]",
-        f"[bodyrgb][{body_alpha}]alphamerge=shortest=1[bodylayer]",
+        "[scene][light]blend=all_mode=screen:shortest=1[emission]",
+        "[wrappedwax][bodyfill]alphamerge=shortest=1[bodylayer]",
         "[flamergb][flamemask]alphamerge=shortest=1[flamelayer]",
         f"[emission][bodylayer]overlay=x={x}:y={y}:format=rgb:shortest=1[bodyon]",
         f"[bodyon][flamelayer]overlay=x={x}:y={y}:format=rgb:shortest=1,format=yuv420p",
